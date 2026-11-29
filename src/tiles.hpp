@@ -20,6 +20,7 @@ enum class Tile : int {
     LogTop,
     Leaves,
     Bedrock,
+    Water,
     Count
 };
 
@@ -51,6 +52,7 @@ constexpr Tile tile_for(Block block, FaceKind face) {
         case Block::Wood: return face == FaceKind::Side ? Tile::LogSide : Tile::LogTop;
         case Block::Leaves: return Tile::Leaves;
         case Block::Bedrock: return Tile::Bedrock;
+        case Block::Water: return Tile::Water;
         case Block::Air: break;
     }
     return Tile::Dirt;

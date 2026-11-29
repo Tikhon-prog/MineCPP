@@ -35,6 +35,7 @@ public:
 
     [[nodiscard]] std::uint32_t seed() const { return seed_; }
     [[nodiscard]] int render_distance() const { return render_distance_; }
+    void set_render_distance(int distance);   // clamped to 2..8; takes effect on the next update_streaming
     [[nodiscard]] std::size_t loaded_chunk_count() const { return chunks_.size(); }
     [[nodiscard]] std::size_t pending_job_count() const;
 
@@ -44,7 +45,7 @@ public:
 
 private:
     struct GeneratedChunk { ChunkPos position; std::vector<Block> blocks; };
-    struct GeneratedMesh { ChunkPos position; std::uint64_t revision; std::vector<MeshVertex> vertices; };
+    struct GeneratedMesh { ChunkPos position; std::uint64_t revision; std::vector<MeshVertex> vertices; std::vector<MeshVertex> water; };
 
     void request_chunk(ChunkPos position);
     void schedule_mesh(ChunkPos position);

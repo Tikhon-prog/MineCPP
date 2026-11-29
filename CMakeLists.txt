@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MineCPP VERSION 0.4.0 LANGUAGES CXX)
+project(MineCPP VERSION 0.5.0 LANGUAGES CXX)
 
 option(MINECPP_BUILD_TESTS "Build the native world and importer tests" ON)
 option(MINECPP_BUILD_VOXEL_PROTOTYPE "Build the experimental OpenGL voxel sandbox" ON)
@@ -75,6 +75,7 @@ if(MINECPP_BUILD_VOXEL_PROTOTYPE)
     add_executable(minecpp
         src/main.cpp
         src/renderer.cpp
+        src/gui.cpp
     )
     target_include_directories(minecpp PRIVATE src)
     target_link_libraries(minecpp PRIVATE minecpp_world minecpp_assets minecpp_import glfw OpenGL::GL)
@@ -158,6 +159,15 @@ if(MINECPP_BUILD_TESTS)
     add_executable(minecpp_jar_locator_tests tests/jar_locator_tests.cpp)
     target_include_directories(minecpp_jar_locator_tests PRIVATE src)
     add_test(NAME minecpp_jar_locator_tests COMMAND minecpp_jar_locator_tests)
+
+    add_executable(minecpp_gameplay_tests tests/gameplay_tests.cpp)
+    target_include_directories(minecpp_gameplay_tests PRIVATE src)
+    target_link_libraries(minecpp_gameplay_tests PRIVATE minecpp_assets)
+    add_test(NAME minecpp_gameplay_tests COMMAND minecpp_gameplay_tests)
+
+    add_executable(minecpp_menu_tests tests/menu_tests.cpp)
+    target_include_directories(minecpp_menu_tests PRIVATE src)
+    add_test(NAME minecpp_menu_tests COMMAND minecpp_menu_tests)
 
     add_executable(minecpp_json_tests tests/json_tests.cpp)
     target_link_libraries(minecpp_json_tests PRIVATE minecpp_launch)

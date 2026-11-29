@@ -1,10 +1,27 @@
 # MineCPP
 
-**MineCPP 0.3.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
+**MineCPP 0.5.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
 
 MineCPP is an independent C++ project. Its first launcher milestone imports an existing Minecraft Java client JAR from disk, safely extracts its ZIP entries, preserves nearby version metadata, and writes a local integrity manifest. It never downloads Minecraft or contacts an account service.
 
 The repository also contains an experimental native voxel sandbox (the minecpp executable). That sandbox is not yet compatible with Minecraft Java Edition. The long-term goal is a native C++ client that can use resources prepared from a player's own local Minecraft installation.
+
+## Game modes, water and controls (0.5.0)
+
+The `minecpp` sandbox now has game modes, water, a full in-game menu and the usual Minecraft keys. Start it with `./build/minecpp` (add `--gamemode survival` etc.). Press **Esc** in the game for the menu: game mode, render distance, FOV, mouse sensitivity, VSync, fullscreen, textures, controls list, save and quit.
+
+| Mode | Break / place | Other |
+|---|---|---|
+| Survival | yes, breaking takes time (hardness × 1.5 s), blocks go to the inventory | 10 hearts, fall damage after 3 blocks, drowning after 15 s |
+| Creative | instant, free blocks | fly with double Space, no damage |
+| Adventure | no | takes damage |
+| Spectator | no | fly through blocks, no HUD hotbar |
+
+Keys: W A S D, Space (jump / swim up / fly up; twice = fly in creative), Shift (sneak, stops at edges / fly down), Ctrl or W twice (sprint), left click hold (break), right click (place), middle click (pick block), wheel or 1–9 (hotbar), Q (drop one, Ctrl+Q stack), E (inventory; creative has a block palette), F1 hide HUD, F2 screenshot to `minecpp-data/screenshots/`, F3 debug text, F4 next game mode, F5 camera (first / back / front), F11 fullscreen, V vsync, `[` `]` FOV, `-` `=` mouse sensitivity.
+
+Water fills hollows up to sea level, is not solid, blends over the world and lets you swim with Space. It does not flow yet. The hotbar has 9 slots with counts; if your jar has the 1.20.2+ HUD sprites (`textures/gui/sprites/hud`) they are used for the hotbar, hearts and air bubbles, otherwise a flat HUD is drawn. Text uses a built-in 3×5 pixel font.
+
+Not there yet: item entities (dropped items just vanish), crafting, tools and food (so no hunger), mobs, chat, a saved inventory. See the item table work in the roadmap.
 
 ## Launching the real game (0.4.0)
 
@@ -184,16 +201,20 @@ The separate minecpp executable is an early C++20 voxel sandbox used to develop 
 - Deterministic seeded terrain with hills, grass, dirt, stone, sand, trees, and bedrock.
 - 16×16 horizontal chunks with world streaming around the player.
 - Background worker threads generate terrain and build chunk meshes; OpenGL work stays on the main thread.
-- Visible-face meshing, block breaking and placement, a six-slot block selector, and local world saves.
+- Visible-face meshing, block breaking and placement, a 9-slot hotbar and inventory, water, game modes, and local world saves.
 
-It is a development prototype, not a claim of Minecraft compatibility. Textures, water, caves, lighting, crafting, inventory, mobs, audio, multiplayer, and mod support remain future work.
+It is a development prototype, not a claim of Minecraft compatibility. Caves, lighting, crafting, mobs, audio, multiplayer, and mod support remain future work.
 
 ## Automated tests
 
-CMake builds two test executables:
+CMake builds many small test executables (run them with `ctest --output-on-failure`), among them:
 
-- minecpp_tests: deterministic world generation, negative chunk coordinates, block edits, saves, and mesh generation.
+- minecpp_tests: deterministic world generation, water fill, negative chunk coordinates, block edits, saves, and mesh generation (solid and water).
 - minecpp_import_tests: JAR import, DEFLATE extraction, metadata copy, duplicate-import protection, CRC verification, tamper detection, and path-traversal rejection.
+- minecpp_gameplay_tests: game modes, fall/drowning damage, block inventory, built-in font, PNG writer round trip.
+- minecpp_menu_tests: GUI layout, pause menu logic, the game_mode setting.
+- minecpp_json_tests, minecpp_launch_tests: JSON, MD5/offline UUID, launch command building.
+- plus tests for NBT, regions, chunk IO, random, protocol, PNG, atlas, settings and physics.
 
 GitHub Actions builds and runs tests on Linux, Windows, and macOS.
 

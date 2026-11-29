@@ -87,6 +87,8 @@ World::~World() {
     workers_.shutdown();
 }
 
+void World::set_render_distance(int distance) { render_distance_ = std::clamp(distance, 2, 8); }
+
 int World::terrain_height(std::uint32_t seed, int world_x, int world_z) {
     const float x = static_cast<float>(world_x);
     const float z = static_cast<float>(world_z);
@@ -116,6 +118,8 @@ std::vector<Block> World::generate_chunk_blocks(
                 else if (y >= height - 4) block = surface == Block::Sand ? Block::Sand : Block::Dirt;
                 blocks[block_index(x, y, z)] = block;
             }
+            // Fill hollows up to sea level with water.
+            for (int y = height + 1; y <= kSeaLevel; ++y) blocks[block_index(x, y, z)] = Block::Water;
         }
     }
 
@@ -181,7 +185,7 @@ void World::load(const std::filesystem::path& path, bool keep_command_line_seed)
         in.read(&raw_block, 1);
         if (!in) throw std::runtime_error("World save ended while reading block edits");
         const auto id = static_cast<unsigned char>(raw_block);
-        if (y >= 0 && y < kWorldHeight && id <= static_cast<unsigned char>(Block::Bedrock))
+        if (y >= 0 && y < kWorldHeight && id <= static_cast<unsigned char>(Block::Water))
             edits_.insert_or_assign(BlockPos{x, y, z}, static_cast<Block>(id));
     }
 }
@@ -285,7 +289,7 @@ void World::schedule_mesh(ChunkPos position) {
     const std::uint64_t revision = ++it->second.mesh_revision;
     ChunkSnapshot snapshot = make_snapshot(position);
     workers_.submit([this, position, revision, snapshot = std::move(snapshot)]() mutable {
-        GeneratedMesh result{position, revision, build_chunk_mesh(snapshot)};
+        GeneratedMesh result{position, revision, build_chunk_mesh(snapshot), build_water_mesh(snapshot)};
         std::lock_guard lock(results_mutex_);
         generated_meshes_.push(std::move(result));
     });
@@ -326,6 +330,7 @@ void World::pump_jobs() {
         const auto it = chunks_.find(result.position);
         if (it == chunks_.end() || result.revision != it->second.mesh_revision) continue;
         it->second.mesh = std::move(result.vertices);
+        it->second.water_mesh = std::move(result.water);
         it->second.mesh_ready = true;
     }
 }

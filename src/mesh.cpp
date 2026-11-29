@@ -60,10 +60,10 @@ std::vector<MeshVertex> build_chunk_mesh(const ChunkSnapshot& snapshot) {
         for (int z = 0; z < kChunkSize; ++z) {
             for (int x = 0; x < kChunkSize; ++x) {
                 const Block block = snapshot.at(x, y, z);
-                if (block == Block::Air) continue;
+                if (block == Block::Air || block == Block::Water) continue;
                 for (std::size_t face_index = 0; face_index < kFaces.size(); ++face_index) {
                     const Face& face = kFaces[face_index];
-                    if (snapshot.at(x + face.dx, y + face.dy, z + face.dz) != Block::Air) continue;
+                    if (is_opaque(snapshot.at(x + face.dx, y + face.dy, z + face.dz))) continue;
                     const TileUvTable& uvs = uv_table();
                     const FaceKind kind = face_index == 0 ? FaceKind::Top
                                         : (face_index == 1 ? FaceKind::Bottom : FaceKind::Side);
@@ -79,6 +79,43 @@ std::vector<MeshVertex> build_chunk_mesh(const ChunkSnapshot& snapshot) {
                         push_vertex(result, base_x + static_cast<float>(x) + corner[0],
                                     static_cast<float>(y) + corner[1],
                                     base_z + static_cast<float>(z) + corner[2], color,
+                                    rect.u0 + uv[0] * (rect.u1 - rect.u0),
+                                    rect.v0 + uv[1] * (rect.v1 - rect.v0));
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+std::vector<MeshVertex> build_water_mesh(const ChunkSnapshot& snapshot) {
+    std::vector<MeshVertex> result;
+    const float base_x = static_cast<float>(snapshot.position.x * kChunkSize);
+    const float base_z = static_cast<float>(snapshot.position.z * kChunkSize);
+    // A water surface sits a little below the block top, like in the game.
+    constexpr float kSurface = 0.875F;
+    const TileUvTable& uvs = uv_table();
+    const UvRect rect = uvs.uv[static_cast<std::size_t>(Tile::Water)];
+
+    for (int y = 0; y < kWorldHeight; ++y) {
+        for (int z = 0; z < kChunkSize; ++z) {
+            for (int x = 0; x < kChunkSize; ++x) {
+                if (snapshot.at(x, y, z) != Block::Water) continue;
+                const bool covered = snapshot.at(x, y + 1, z) == Block::Water;
+                for (std::size_t face_index = 0; face_index < kFaces.size(); ++face_index) {
+                    const Face& face = kFaces[face_index];
+                    const Block neighbour = snapshot.at(x + face.dx, y + face.dy, z + face.dz);
+                    if (neighbour == Block::Water || is_opaque(neighbour)) continue;
+                    constexpr std::array<int, 6> indices{0, 1, 2, 0, 2, 3};
+                    for (int index : indices) {
+                        const auto& corner = face.corners[static_cast<std::size_t>(index)];
+                        const auto uv = face_uv(face_index, corner);
+                        const float height = (corner[1] > 0.5F && !covered) ? kSurface : corner[1];
+                        push_vertex(result, base_x + static_cast<float>(x) + corner[0],
+                                    static_cast<float>(y) + height,
+                                    base_z + static_cast<float>(z) + corner[2],
+                                    Color3{face.shade, face.shade, face.shade},
                                     rect.u0 + uv[0] * (rect.u1 - rect.u0),
                                     rect.v0 + uv[1] * (rect.v1 - rect.v0));
                     }

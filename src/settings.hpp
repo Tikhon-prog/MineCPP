@@ -4,6 +4,8 @@
 // Lines starting with '#' are comments. Unknown keys and bad values are
 // reported as warnings and skipped; out-of-range numbers are clamped.
 
+#include "gamemode.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <exception>
@@ -25,6 +27,7 @@ struct Settings {
     int window_width = 1280;
     int window_height = 720;
     bool textures = true;             // use textures from the Minecraft client jar
+    std::string game_mode = "creative";  // survival, creative, adventure or spectator
     std::string minecraft_dir;        // empty = default install location
     std::string jar;                  // empty = newest jar found in minecraft_dir
     std::string data_dir = "minecpp-data";
@@ -125,6 +128,11 @@ inline SettingsLoad parse_settings(std::string_view text) {
         else if (key == "window_width") ok = detail::parse_int(value, s.window_width);
         else if (key == "window_height") ok = detail::parse_int(value, s.window_height);
         else if (key == "textures") ok = detail::parse_bool(value, s.textures);
+        else if (key == "game_mode") {
+            GameMode parsed = GameMode::Survival;
+            ok = parse_game_mode(value, parsed);
+            if (ok) s.game_mode = std::string(game_mode_name(parsed));
+        }
         else if (key == "minecraft_dir") s.minecraft_dir = value;
         else if (key == "jar") s.jar = value;
         else if (key == "data_dir") s.data_dir = value;
@@ -148,6 +156,8 @@ inline std::string format_settings(const Settings& s) {
         << "fullscreen = " << (s.fullscreen ? "true" : "false") << "\n"
         << "window_width = " << s.window_width << "\n"
         << "window_height = " << s.window_height << "\n"
+        << "# survival, creative, adventure or spectator (F4 in game cycles it).\n"
+        << "game_mode = " << s.game_mode << "\n"
         << "# Use textures from your own Minecraft client jar.\n"
         << "textures = " << (s.textures ? "true" : "false") << "\n"
         << "# Empty = auto-detect the default Minecraft folder and its newest version.\n"

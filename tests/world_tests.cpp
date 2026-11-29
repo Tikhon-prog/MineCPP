@@ -4,6 +4,7 @@
 #include "mesh.hpp"
 #include "world.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <cstddef>
 #include <chrono>
@@ -46,9 +47,13 @@ int main() {
             const int top = World::terrain_height(12345U, world_x, world_z);
             const Block surface = generated_a[block_index(x, top, z)];
             CHECK(surface == Block::Grass || surface == Block::Sand);
-            CHECK(generated_a[block_index(x, top + 1, z)] == Block::Air ||
-                   generated_a[block_index(x, top + 1, z)] == Block::Wood ||
-                   generated_a[block_index(x, top + 1, z)] == Block::Leaves);
+            const Block above = generated_a[block_index(x, top + 1, z)];
+            CHECK(above == Block::Air || above == Block::Wood || above == Block::Leaves || above == Block::Water);
+            // Hollows are flooded exactly up to sea level.
+            if (top < kSeaLevel) {
+                for (int y = top + 1; y <= kSeaLevel; ++y) CHECK(generated_a[block_index(x, y, z)] == Block::Water);
+                CHECK(generated_a[block_index(x, kSeaLevel + 1, z)] == Block::Air);
+            }
         }
     }
 
@@ -69,6 +74,30 @@ int main() {
 
     one.blocks[snapshot_index(5, 10, 4)] = Block::Dirt;
     CHECK(build_chunk_mesh(one).size() == 60U);
+
+    // Water: not solid, does not hide neighbouring faces, own blended mesh.
+    CHECK(!is_solid(Block::Water) && is_liquid(Block::Water) && !is_opaque(Block::Water));
+    CHECK(is_solid(Block::Stone) && is_opaque(Block::Stone) && !is_opaque(Block::Air));
+    one.blocks[snapshot_index(5, 10, 4)] = Block::Water;
+    CHECK(build_chunk_mesh(one).size() == 36U);        // the stone keeps all six faces
+    CHECK(build_water_mesh(one).size() == 30U);        // five faces, the one touching stone is hidden
+    one.blocks[snapshot_index(5, 11, 4)] = Block::Water;
+    CHECK(build_water_mesh(one).size() == 54U);        // the face between the two waters is dropped
+    {
+        const auto surface = build_water_mesh(one);
+        float highest = 0.0F;
+        for (const MeshVertex& v : surface) highest = std::max(highest, v.y);
+        CHECK(highest == 11.875F);                      // top surface sits below the block top
+    }
+    CHECK(block_hardness(Block::Stone) == 1.5F && block_hardness(Block::Bedrock) < 0.0F);
+
+    {
+        World small(1U, 4);
+        small.set_render_distance(99);
+        CHECK(small.render_distance() == 8);
+        small.set_render_distance(0);
+        CHECK(small.render_distance() == 2);
+    }
 
     const auto save_path = std::filesystem::temp_directory_path() / "minecpp-world-tests.mcw";
     std::error_code remove_error;

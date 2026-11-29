@@ -12,6 +12,7 @@ namespace {
 
 constexpr std::uint8_t kGrassTint[3] = {145, 189, 89};   // plains grass  #91BD59
 constexpr std::uint8_t kLeafTint[3] = {119, 171, 47};    // plains foliage #77AB2F
+constexpr std::uint8_t kWaterTint[3] = {63, 118, 228};   // default water #3F76E4
 
 std::optional<Image> try_load(const std::filesystem::path& dir, const std::string& name) {
     try {
@@ -42,6 +43,7 @@ Block block_for_flat_colour(Tile tile) {
         case Tile::LogTop: return Block::Wood;
         case Tile::Leaves: return Block::Leaves;
         case Tile::Bedrock: return Block::Bedrock;
+        case Tile::Water: return Block::Water;
         case Tile::Count: break;
     }
     return Block::Stone;
@@ -199,6 +201,10 @@ Atlas build_atlas(const std::filesystem::path& dir) {
         put(Tile::Leaves, *image);
     }
     if (auto image = load("bedrock")) put(Tile::Bedrock, *image);
+    if (auto image = load("water_still")) {
+        multiply_tint(*image, kWaterTint[0], kWaterTint[1], kWaterTint[2]);
+        put(Tile::Water, *image);
+    }
     return atlas;
 }
 

@@ -61,6 +61,7 @@ struct Chunk {
     ChunkPos position;
     std::vector<Block> blocks;
     std::vector<MeshVertex> mesh;
+    std::vector<MeshVertex> water_mesh;  // drawn after the solid mesh, blended
     std::uint64_t mesh_revision = 0;
     bool mesh_ready = false;
 };

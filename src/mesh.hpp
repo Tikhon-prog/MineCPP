@@ -28,4 +28,8 @@ void set_mesh_uv_table(const TileUvTable& table);
 
 [[nodiscard]] std::vector<MeshVertex> build_chunk_mesh(const ChunkSnapshot& snapshot);
 
+// Water faces only (drawn in a separate, blended pass). Faces between two
+// water blocks and faces hidden by opaque blocks are left out.
+[[nodiscard]] std::vector<MeshVertex> build_water_mesh(const ChunkSnapshot& snapshot);
+
 } // namespace minecpp

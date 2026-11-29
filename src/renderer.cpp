@@ -16,6 +16,8 @@
 #include "renderer.hpp"
 
 #include "math.hpp"
+#include "font.hpp"
+#include "png_write.hpp"
 #include "texture_atlas.hpp"
 #include "tiles.hpp"
 
@@ -23,6 +25,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -30,6 +33,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
@@ -37,12 +41,18 @@
 
 namespace minecpp {
 namespace {
+
 constexpr float kPlayerHeight = 1.8F;
 constexpr float kPlayerRadius = 0.30F;
+constexpr float kEyeHeight = 1.62F;
+constexpr float kSneakEyeHeight = 1.27F;
+constexpr float kReach = 5.0F;
 constexpr float kPi = 3.14159265358979323846F;
+constexpr const char* kVersion = "0.5.0";
 
-constexpr std::array<Block, 6> kHotbar{
-    Block::Grass, Block::Dirt, Block::Stone, Block::Sand, Block::Wood, Block::Leaves
+// Blocks offered by the creative inventory.
+constexpr std::array<Block, 8> kPalette{
+    Block::Grass, Block::Dirt, Block::Stone, Block::Sand, Block::Wood, Block::Leaves, Block::Bedrock, Block::Water
 };
 
 float radians(float degrees) { return degrees * (kPi / 180.0F); }
@@ -58,7 +68,39 @@ bool inside_player_aabb(const Vec3& feet, BlockPos block) {
            static_cast<float>(block.y + 1) > min_y && static_cast<float>(block.y) < max_y &&
            static_cast<float>(block.z + 1) > min_z && static_cast<float>(block.z) < max_z;
 }
+
+// An axis-aligned box in the current model space, flat colour with face shading.
+void draw_box(const Vec3& lo, const Vec3& hi, float r, float g, float b) {
+    const float x0 = lo.x, y0 = lo.y, z0 = lo.z, x1 = hi.x, y1 = hi.y, z1 = hi.z;
+    auto face = [&](float shade, float ax, float ay, float az, float bx, float by, float bz,
+                    float cx, float cy, float cz, float dx, float dy, float dz) {
+        glColor3f(r * shade, g * shade, b * shade);
+        glVertex3f(ax, ay, az); glVertex3f(bx, by, bz); glVertex3f(cx, cy, cz); glVertex3f(dx, dy, dz);
+    };
+    glBegin(GL_QUADS);
+    face(1.00F, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0);   // top
+    face(0.52F, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);   // bottom
+    face(0.78F, x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1);   // +x (front)
+    face(0.66F, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0);   // -x
+    face(0.72F, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);   // +z
+    face(0.86F, x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0);   // -z
+    glEnd();
 }
+
+std::string facing_name(float yaw) {
+    float y = std::fmod(yaw, 360.0F);
+    if (y < 0.0F) y += 360.0F;
+    static const char* names[4] = {"east (+X)", "south (+Z)", "west (-X)", "north (-Z)"};
+    return names[static_cast<int>(std::floor((y + 45.0F) / 90.0F)) % 4];
+}
+
+std::string format_fixed(float value, int digits) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(digits) << value;
+    return out.str();
+}
+
+} // namespace
 
 Game::Game(std::filesystem::path world_path, std::uint32_t seed, bool seed_explicit,
            Settings settings, std::filesystem::path settings_path, std::filesystem::path texture_dir)
@@ -70,10 +112,17 @@ Game::Game(std::filesystem::path world_path, std::uint32_t seed, bool seed_expli
     settings_.clamp();
     windowed_width_ = settings_.window_width;
     windowed_height_ = settings_.window_height;
+    if (!parse_game_mode(settings_.game_mode, mode_)) mode_ = GameMode::Creative;
     world_.load(world_path_, seed_explicit);
 }
 
 Game::~Game() {
+    Gui::free_sprite(hotbar_sprite_);
+    Gui::free_sprite(selection_sprite_);
+    Gui::free_sprite(heart_container_);
+    Gui::free_sprite(heart_full_);
+    Gui::free_sprite(heart_half_);
+    Gui::free_sprite(air_sprite_);
     if (atlas_texture_ != 0) {
         glDeleteTextures(1, &atlas_texture_);
     }
@@ -86,7 +135,6 @@ Game::~Game() {
 void Game::show_notice(const std::string& text) {
     notice_ = text;
     notice_until_ = glfwGetTime() + 2.5;
-    last_title_update_ = 0.0;  // refresh the title now
 }
 
 bool Game::key_pressed_once(int key) {
@@ -113,6 +161,34 @@ void Game::toggle_fullscreen() {
     glfwSwapInterval(settings_.vsync ? 1 : 0);
     first_mouse_ = true;
     settings_dirty_ = true;
+}
+
+void Game::set_screen(Screen screen) {
+    if (screen_ == Screen::Inventory && screen != Screen::Inventory) close_inventory();
+    screen_ = screen;
+    if (screen == Screen::Pause) pause_index_ = 0;
+    glfwSetInputMode(window_, GLFW_CURSOR, screen_ == Screen::None ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    first_mouse_ = true;
+}
+
+void Game::apply_game_mode(GameMode mode, bool announce) {
+    mode_ = mode;
+    const GameModeRules rules = rules_for(mode_);
+    settings_.game_mode = std::string(game_mode_name(mode_));
+    settings_dirty_ = true;
+    flying_ = mode_ == GameMode::Spectator ? true : (rules.can_fly ? flying_ : false);
+    mining_active_ = false;
+    mining_progress_ = 0.0F;
+    if (mode_ == GameMode::Creative) fill_creative_hotbar();
+    if (announce) show_notice("Game mode: " + std::string(game_mode_title(mode_)));
+}
+
+void Game::fill_creative_hotbar() {
+    for (int i = 0; i < BlockInventory::kHotbarSlots; ++i) {
+        if (!inventory_.at(i).empty()) return;   // keep whatever the player already has
+    }
+    for (int i = 0; i < 6; ++i) inventory_.set(i, kPalette[static_cast<std::size_t>(i)], 64);
+    inventory_.set(6, Block::Water, 64);
 }
 
 void Game::handle_hotkeys() {
@@ -142,13 +218,13 @@ void Game::handle_hotkeys() {
         settings_.mouse_sensitivity -= 0.01F;
         settings_.clamp();
         settings_dirty_ = true;
-        show_notice("Mouse sensitivity " + std::to_string(static_cast<int>(settings_.mouse_sensitivity * 100.0F + 0.5F)));
+        show_notice("Mouse sensitivity " + std::to_string(static_cast<int>(settings_.mouse_sensitivity * 100.0F + 0.5F)) + "%");
     }
     if (key_pressed_once(GLFW_KEY_EQUAL)) {
         settings_.mouse_sensitivity += 0.01F;
         settings_.clamp();
         settings_dirty_ = true;
-        show_notice("Mouse sensitivity " + std::to_string(static_cast<int>(settings_.mouse_sensitivity * 100.0F + 0.5F)));
+        show_notice("Mouse sensitivity " + std::to_string(static_cast<int>(settings_.mouse_sensitivity * 100.0F + 0.5F)) + "%");
     }
 }
 
@@ -177,6 +253,60 @@ void Game::setup_textures() {
     }
     // Must be set before the first chunk is meshed.
     set_mesh_uv_table(uv_table_);
+    gui_.set_atlas(atlas_texture_, &uv_table_, textured_);
+    load_hud_sprites();
+}
+
+// The hotbar, hearts and air bubbles come from the jar when it has them
+// (Minecraft 1.20.2 and newer keep them under textures/gui/sprites/hud).
+void Game::load_hud_sprites() {
+    if (!textured_ || texture_dir_.empty()) return;
+    const std::filesystem::path hud = texture_dir_.parent_path() / "gui" / "sprites" / "hud";
+    hotbar_sprite_ = Gui::load_sprite(hud / "hotbar.png");
+    selection_sprite_ = Gui::load_sprite(hud / "hotbar_selection.png");
+    heart_container_ = Gui::load_sprite(hud / "heart" / "container.png");
+    heart_full_ = Gui::load_sprite(hud / "heart" / "full.png");
+    heart_half_ = Gui::load_sprite(hud / "heart" / "half.png");
+    air_sprite_ = Gui::load_sprite(hud / "air.png");
+    const int loaded = (hotbar_sprite_.ok() ? 1 : 0) + (selection_sprite_.ok() ? 1 : 0) + (heart_container_.ok() ? 1 : 0) +
+                       (heart_full_.ok() ? 1 : 0) + (heart_half_.ok() ? 1 : 0) + (air_sprite_.ok() ? 1 : 0);
+    std::cout << "HUD sprites from the jar: " << loaded << "/6" << (loaded == 0 ? " (drawing flat HUD)" : "") << '\n';
+}
+
+void Game::choose_spawn() {
+    // The nearest dry column to (8, 8) that is not under a tree.
+    int best_x = 8;
+    int best_z = 8;
+    bool found = false;
+    long best_distance = 0;
+    for (int z = -40; z <= 56; ++z) {
+        for (int x = -40; x <= 56; ++x) {
+            if (!world_.is_chunk_loaded(x, z)) continue;
+            const int height = World::terrain_height(world_.seed(), x, z);
+            if (height <= kSeaLevel) continue;
+            if (world_.get_block(x, height + 1, z) != Block::Air || world_.get_block(x, height + 2, z) != Block::Air) continue;
+            const long dx = x - 8;
+            const long dz = z - 8;
+            const long distance = dx * dx + dz * dz;
+            if (!found || distance < best_distance) {
+                found = true;
+                best_distance = distance;
+                best_x = x;
+                best_z = z;
+            }
+        }
+    }
+    const int ground = std::max(World::terrain_height(world_.seed(), best_x, best_z), kSeaLevel);
+    spawn_ = {static_cast<float>(best_x) + 0.5F, static_cast<float>(ground) + 1.02F, static_cast<float>(best_z) + 0.5F};
+}
+
+void Game::respawn() {
+    player_.position = spawn_;
+    player_.vertical_velocity = 0.0F;
+    player_.grounded = false;
+    vitals_.reset();
+    fall_ = FallTracker{};
+    flying_ = mode_ == GameMode::Spectator;
 }
 
 int Game::run() {
@@ -208,6 +338,7 @@ int Game::run() {
     glfwSwapInterval(settings_.vsync ? 1 : 0);
     glfwSetWindowUserPointer(window_, this);
     glfwSetCursorPosCallback(window_, &Game::mouse_callback);
+    glfwSetScrollCallback(window_, &Game::scroll_callback);
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     glfwGetCursorPos(window_, &last_mouse_x_, &last_mouse_y_);
 
@@ -227,27 +358,20 @@ int Game::run() {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     if (glfwWindowShouldClose(window_)) return 0;
-
-    int spawn_x = 8;
-    int spawn_z = 8;
-    for (int z = 6; z <= 10; ++z) {
-        for (int x = 6; x <= 10; ++x) {
-            const int height = World::terrain_height(world_.seed(), x, z);
-            if (world_.get_block(x, height + 1, z) == Block::Air &&
-                world_.get_block(x, height + 2, z) == Block::Air) {
-                spawn_x = x;
-                spawn_z = z;
-            }
-        }
+    // Let the chunks around the spawn point arrive so the spawn search sees them.
+    for (int i = 0; i < 400 && !glfwWindowShouldClose(window_); ++i) {
+        world_.update_streaming(8, 8);
+        world_.pump_jobs();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    player_.position = {
-        static_cast<float>(spawn_x) + 0.5F,
-        static_cast<float>(World::terrain_height(world_.seed(), spawn_x, spawn_z)) + 1.02F,
-        static_cast<float>(spawn_z) + 0.5F
-    };
+
+    choose_spawn();
+    respawn();
+    apply_game_mode(mode_, false);
 
     double previous_time = glfwGetTime();
     last_save_ = previous_time;
+    fps_window_start_ = previous_time;
     while (!glfwWindowShouldClose(window_)) {
         const double now = glfwGetTime();
         const float delta_time = static_cast<float>(std::clamp(now - previous_time, 0.0, 0.05));
@@ -259,6 +383,12 @@ int Game::run() {
         update_window_title(now);
         glfwSwapBuffers(window_);
 
+        ++fps_frames_;
+        if (now - fps_window_start_ >= 1.0) {
+            fps_ = fps_frames_;
+            fps_frames_ = 0;
+            fps_window_start_ = now;
+        }
         if (now - last_save_ >= 20.0) {
             world_.save(world_path_);
             last_save_ = now;
@@ -282,8 +412,13 @@ void Game::mouse_callback(GLFWwindow* window, double x, double y) {
     if (game) game->on_mouse_move(x, y);
 }
 
+void Game::scroll_callback(GLFWwindow* window, double /*x*/, double y) {
+    auto* game = static_cast<Game*>(glfwGetWindowUserPointer(window));
+    if (game) game->scroll_accum_ += y;
+}
+
 void Game::on_mouse_move(double x, double y) {
-    if (!mouse_captured_) return;
+    if (screen_ != Screen::None) return;
     if (first_mouse_) {
         last_mouse_x_ = x;
         last_mouse_y_ = y;
@@ -305,6 +440,10 @@ Vec3 Game::look_direction() const {
     return normalized({horizontal * std::cos(yaw), std::sin(pitch), horizontal * std::sin(yaw)});
 }
 
+float Game::eye_height() const { return sneaking_ ? kSneakEyeHeight : kEyeHeight; }
+
+Vec3 Game::eye_position() const { return player_.position + Vec3{0.0F, eye_height(), 0.0F}; }
+
 bool Game::collides(const Vec3& feet) const {
     const int min_x = floor_to_int(feet.x - kPlayerRadius);
     const int max_x = floor_to_int(feet.x + kPlayerRadius);
@@ -324,62 +463,175 @@ bool Game::collides(const Vec3& feet) const {
     return false;
 }
 
-void Game::update_player(float delta_time) {
+bool Game::water_at(float x, float y, float z) const {
+    return world_.get_block(floor_to_int(x), floor_to_int(y), floor_to_int(z)) == Block::Water;
+}
+
+bool Game::body_in_water() const {
+    const Vec3& p = player_.position;
+    return water_at(p.x, p.y + 0.1F, p.z) || water_at(p.x, p.y + 0.9F, p.z);
+}
+
+bool Game::head_in_water() const {
+    const Vec3 eye = eye_position();
+    return water_at(eye.x, eye.y, eye.z);
+}
+
+// Moves along one axis (0 = x, 1 = y, 2 = z) in small steps so fast movement
+// cannot jump through a thin wall. Returns true when something blocked it.
+bool Game::move_axis(int axis, float delta, bool no_clip, bool edge_guard) {
+    if (delta == 0.0F) return false;
+    const int steps = std::max(1, static_cast<int>(std::ceil(std::fabs(delta) / 0.25F)));
+    const float step = delta / static_cast<float>(steps);
+    for (int i = 0; i < steps; ++i) {
+        Vec3 candidate = player_.position;
+        if (axis == 0) candidate.x += step;
+        else if (axis == 1) candidate.y += step;
+        else candidate.z += step;
+        if (!no_clip) {
+            bool blocked = collides(candidate);
+            // Sneaking on the ground stops at the edge of a block.
+            if (!blocked && edge_guard && axis != 1 && !collides({candidate.x, candidate.y - 0.5F, candidate.z})) blocked = true;
+            if (blocked) {
+                if (axis == 1) {
+                    if (step < 0.0F) player_.position.y = std::floor(candidate.y) + 1.0F;
+                    else player_.position.y = std::floor(candidate.y + kPlayerHeight) - kPlayerHeight;
+                }
+                return true;
+            }
+        }
+        player_.position = candidate;
+    }
+    return false;
+}
+
+void Game::update_player(float delta_time, bool input) {
+    const GameModeRules rules = rules_for(mode_);
+    auto key = [&](int k) { return input && glfwGetKey(window_, k) == GLFW_PRESS; };
+    const double now = glfwGetTime();
+
+    // Double-tap space toggles flying where allowed; spectators always fly.
+    const bool space = key(GLFW_KEY_SPACE);
+    if (space && !space_down_) {
+        if (rules.can_fly && mode_ != GameMode::Spectator && now - last_space_press_ < 0.3) {
+            flying_ = !flying_;
+            player_.vertical_velocity = 0.0F;
+            show_notice(flying_ ? "Flying" : "Not flying");
+        }
+        last_space_press_ = now;
+    }
+    space_down_ = space;
+    if (mode_ == GameMode::Spectator) flying_ = true;
+    else if (!rules.can_fly) flying_ = false;
+
+    // Sprint with Ctrl, or by double-tapping W.
+    const bool forward_key = key(GLFW_KEY_W);
+    if (forward_key && !w_down_) {
+        if (now - last_w_press_ < 0.3) sprint_latched_ = true;
+        last_w_press_ = now;
+    }
+    if (!forward_key) sprint_latched_ = false;
+    w_down_ = forward_key;
+    const bool ctrl = key(GLFW_KEY_LEFT_CONTROL);
+    const bool shift = key(GLFW_KEY_LEFT_SHIFT);
+    sneaking_ = shift && !flying_;
+    sprinting_ = !sneaking_ && forward_key && (ctrl || sprint_latched_);
+
     const float yaw = radians(player_.yaw);
     const Vec3 forward{std::cos(yaw), 0.0F, std::sin(yaw)};
     const Vec3 right{-std::sin(yaw), 0.0F, std::cos(yaw)};
     Vec3 movement{};
-    if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) movement += forward;
-    if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) movement += forward * -1.0F;
-    if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) movement += right;
-    if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) movement += right * -1.0F;
+    if (forward_key) movement += forward;
+    if (key(GLFW_KEY_S)) movement += forward * -1.0F;
+    if (key(GLFW_KEY_D)) movement += right;
+    if (key(GLFW_KEY_A)) movement += right * -1.0F;
     movement = normalized(movement);
-    const float speed = glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ? 8.5F : 5.4F;
 
-    Vec3 candidate = player_.position;
-    candidate.x += movement.x * speed * delta_time;
-    if (!collides(candidate)) player_.position.x = candidate.x;
-    candidate = player_.position;
-    candidate.z += movement.z * speed * delta_time;
-    if (!collides(candidate)) player_.position.z = candidate.z;
+    const bool in_water = body_in_water();
+    float speed = 4.317F;                       // walking, blocks per second
+    if (sneaking_) speed = 1.31F;
+    else if (sprinting_) speed = 5.612F;
+    if (flying_) speed = ctrl ? 21.6F : 10.9F;
+    else if (in_water) speed *= 0.55F;
 
-    const bool wants_jump = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
-    if (wants_jump && player_.grounded) {
-        player_.vertical_velocity = 8.0F;
-        player_.grounded = false;
-    }
-    player_.vertical_velocity -= 22.0F * delta_time;
-    candidate = player_.position;
-    candidate.y += player_.vertical_velocity * delta_time;
-    if (!collides(candidate)) {
-        player_.position.y = candidate.y;
-        player_.grounded = false;
+    const bool no_clip = rules.no_clip;
+    const bool edge_guard = sneaking_ && player_.grounded && !flying_ && !no_clip;
+    (void)move_axis(0, movement.x * speed * delta_time, no_clip, edge_guard);
+    (void)move_axis(2, movement.z * speed * delta_time, no_clip, edge_guard);
+
+    if (flying_) {
+        float vertical = 0.0F;
+        if (space) vertical += 1.0F;
+        if (shift) vertical -= 1.0F;
+        player_.vertical_velocity = vertical * (ctrl ? 14.0F : 7.0F);
+        const bool blocked = move_axis(1, player_.vertical_velocity * delta_time, no_clip, false);
+        if (blocked && vertical < 0.0F && mode_ != GameMode::Spectator) {
+            flying_ = false;                    // landed
+            player_.grounded = true;
+        }
+    } else if (in_water) {
+        float& v = player_.vertical_velocity;
+        v -= 8.0F * delta_time;
+        v *= 1.0F - std::min(1.0F, 3.0F * delta_time);
+        if (space) v = std::min(v + 24.0F * delta_time, 3.4F);
+        const bool blocked = move_axis(1, v * delta_time, false, false);
+        player_.grounded = blocked && v < 0.0F;
+        if (blocked) v = 0.0F;
     } else {
-        if (player_.vertical_velocity < 0.0F)
-            player_.position.y = std::floor(candidate.y) + 1.0F;
-        else
-            player_.position.y = std::floor(candidate.y + kPlayerHeight) - kPlayerHeight;
-        player_.vertical_velocity = 0.0F;
-        player_.grounded = true;
+        if (space && player_.grounded) {
+            player_.vertical_velocity = 9.0F;   // peak a little over one block
+            player_.grounded = false;
+        }
+        player_.vertical_velocity = std::max(-55.0F, player_.vertical_velocity - 32.0F * delta_time);
+        const bool blocked = move_axis(1, player_.vertical_velocity * delta_time, false, false);
+        if (blocked) {
+            player_.grounded = player_.vertical_velocity < 0.0F;
+            player_.vertical_velocity = 0.0F;
+        } else {
+            player_.grounded = false;
+        }
     }
-    if (player_.position.y < -8.0F) {
-        const int x = floor_to_int(player_.position.x);
-        const int z = floor_to_int(player_.position.z);
-        player_.position.y = static_cast<float>(World::terrain_height(world_.seed(), x, z)) + 2.0F;
-        player_.vertical_velocity = 0.0F;
+
+    if (player_.position.y < -16.0F) {
+        if (rules.uses_health) {
+            (void)vitals_.damage(kMaxHealth);
+        } else {
+            player_.position = spawn_;
+            player_.vertical_velocity = 0.0F;
+        }
+    }
+}
+
+void Game::update_vitals(float delta_time) {
+    const GameModeRules rules = rules_for(mode_);
+    const bool in_water = body_in_water();
+    const float landed_from = fall_.update(player_.position.y, player_.grounded, in_water, flying_ || rules.no_clip);
+    if (!rules.uses_health || rules.invulnerable) {
+        vitals_.air = kMaxAirSeconds;
+        damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
+        return;
+    }
+    float taken = 0.0F;
+    if (landed_from > 0.0F) taken += vitals_.damage(fall_damage(landed_from));
+    taken += vitals_.tick_air(head_in_water(), delta_time);
+    if (taken > 0.0F) damage_flash_ = 0.6F;
+    damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
+    if (vitals_.dead()) {
+        respawn();
+        show_notice("You died! Respawned at the start");
     }
 }
 
 bool Game::raycast(BlockPos& hit, BlockPos& previous) const {
-    const Vec3 origin = player_.position + Vec3{0.0F, 1.62F, 0.0F};
+    const Vec3 origin = eye_position();
     const Vec3 direction = look_direction();
     BlockPos last{floor_to_int(origin.x), floor_to_int(origin.y), floor_to_int(origin.z)};
-    for (float distance = 0.05F; distance <= 6.0F; distance += 0.05F) {
+    for (float distance = 0.05F; distance <= kReach; distance += 0.05F) {
         const Vec3 point = origin + direction * distance;
         const BlockPos cell{floor_to_int(point.x), floor_to_int(point.y), floor_to_int(point.z)};
         if (cell == last) continue;
         const Block block = world_.get_block(cell.x, cell.y, cell.z);
-        if (block != Block::Air) {
+        if (is_solid(block)) {          // water and air are looked through
             hit = cell;
             previous = last;
             return true;
@@ -393,53 +645,351 @@ bool Game::block_overlaps_player(BlockPos position) const {
     return inside_player_aabb(player_.position, position);
 }
 
-void Game::handle_block_clicks() {
+void Game::update_target() {
+    const GameModeRules rules = rules_for(mode_);
+    has_target_ = (rules.can_break || rules.can_place) && screen_ == Screen::None && raycast(target_, target_previous_);
+}
+
+void Game::break_block(BlockPos position) {
+    const GameModeRules rules = rules_for(mode_);
+    const Block block = world_.get_block(position.x, position.y, position.z);
+    if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
+    if (!rules.infinite_blocks && inventory_.add(block, 1) > 0) show_notice("Inventory full");
+}
+
+void Game::handle_block_interaction(float delta_time) {
+    const GameModeRules rules = rules_for(mode_);
+    const double now = glfwGetTime();
     const bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
     const bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
-    BlockPos hit{}, previous{};
-    if (left && !previous_left_ && raycast(hit, previous) && hit.y > 0)
-        (void)world_.set_block(hit.x, hit.y, hit.z, Block::Air);
-    if (right && !previous_right_ && raycast(hit, previous) &&
-        world_.get_block(previous.x, previous.y, previous.z) == Block::Air &&
-        !block_overlaps_player(previous))
-        (void)world_.set_block(previous.x, previous.y, previous.z, kHotbar[static_cast<std::size_t>(selected_block_)]);
+    const bool middle = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+
+    // Breaking: instant in creative (repeats while held), timed in survival.
+    const Block target_block = has_target_ ? world_.get_block(target_.x, target_.y, target_.z) : Block::Air;
+    const bool breakable = has_target_ && rules.can_break && target_.y > 0 &&
+                           (block_hardness(target_block) >= 0.0F || rules.instant_break);
+    if (left && breakable) {
+        if (!mining_active_ || !(mining_position_ == target_)) {
+            mining_active_ = true;
+            mining_position_ = target_;
+            mining_progress_ = 0.0F;
+        }
+        if (rules.instant_break) {
+            if (!previous_left_ || now - last_break_time_ > 0.25) {
+                break_block(target_);
+                last_break_time_ = now;
+            }
+        } else {
+            mining_progress_ += delta_time / std::max(0.05F, break_seconds(target_block));
+            if (mining_progress_ >= 1.0F) {
+                break_block(target_);
+                mining_active_ = false;
+                mining_progress_ = 0.0F;
+            }
+        }
+    } else {
+        mining_active_ = false;
+        mining_progress_ = 0.0F;
+    }
+
+    // Placing the block in the selected slot.
+    if (right && !previous_right_ && has_target_ && rules.can_place) {
+        const BlockSlot& slot = inventory_.at(selected_slot_);
+        if (!slot.empty() && !is_solid(world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z)) &&
+            !block_overlaps_player(target_previous_)) {
+            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, slot.block) &&
+                !rules.infinite_blocks) {
+                (void)inventory_.take_one(selected_slot_);
+            }
+        }
+    }
+
+    // Pick block.
+    if (middle && !previous_middle_ && has_target_ && target_block != Block::Air) {
+        const int existing = inventory_.find_in_hotbar(target_block);
+        if (existing >= 0) {
+            selected_slot_ = existing;
+            item_name_until_ = now + 1.5;
+        } else if (mode_ == GameMode::Creative) {
+            inventory_.set(selected_slot_, target_block, 64);
+            item_name_until_ = now + 1.5;
+        }
+    }
+
     previous_left_ = left;
     previous_right_ = right;
+    previous_middle_ = middle;
+}
+
+void Game::update_cursor() {
+    double x = 0.0;
+    double y = 0.0;
+    glfwGetCursorPos(window_, &x, &y);
+    int window_width = 0;
+    int window_height = 0;
+    glfwGetWindowSize(window_, &window_width, &window_height);
+    cursor_x_ = gui_.to_gui_x(x, window_width);
+    cursor_y_ = gui_.to_gui_y(y, window_height);
+}
+
+void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item) {
+    const GameModeRules rules = rules_for(mode_);
+    const double now = glfwGetTime();
+
+    // Poll every key each frame so edge detection never goes stale.
+    const bool f1 = key_pressed_once(GLFW_KEY_F1);
+    const bool f2 = key_pressed_once(GLFW_KEY_F2);
+    const bool f3 = key_pressed_once(GLFW_KEY_F3);
+    const bool f4 = key_pressed_once(GLFW_KEY_F4);
+    const bool f5 = key_pressed_once(GLFW_KEY_F5);
+    std::array<bool, 9> number_pressed{};
+    for (int i = 0; i < 9; ++i) number_pressed[static_cast<std::size_t>(i)] = key_pressed_once(GLFW_KEY_1 + i);
+
+    if (escape) {
+        switch (screen_) {
+            case Screen::None: set_screen(Screen::Pause); break;
+            case Screen::Pause: set_screen(Screen::None); break;
+            case Screen::Controls: set_screen(Screen::Pause); break;
+            case Screen::Inventory: set_screen(Screen::None); break;
+        }
+    }
+    if (open_inventory && mode_ != GameMode::Spectator) {
+        if (screen_ == Screen::None) set_screen(Screen::Inventory);
+        else if (screen_ == Screen::Inventory) set_screen(Screen::None);
+    }
+
+    if (f1) hud_hidden_ = !hud_hidden_;
+    if (f2) screenshot_requested_ = true;
+    if (f3) show_debug_ = !show_debug_;
+    if (f4) apply_game_mode(next_game_mode(mode_), true);
+    if (f5) {
+        camera_ = camera_ == Camera::FirstPerson ? Camera::ThirdBack
+                : (camera_ == Camera::ThirdBack ? Camera::ThirdFront : Camera::FirstPerson);
+        show_notice(camera_ == Camera::FirstPerson ? "First person"
+                  : (camera_ == Camera::ThirdBack ? "Third person (back)" : "Third person (front)"));
+    }
+
+    const bool slots_usable = (screen_ == Screen::None || screen_ == Screen::Inventory) && rules.shows_hotbar;
+    if (slots_usable) {
+        for (int i = 0; i < 9; ++i) {
+            if (number_pressed[static_cast<std::size_t>(i)]) {
+                selected_slot_ = i;
+                item_name_until_ = now + 1.5;
+            }
+        }
+        if (screen_ == Screen::None && scroll_accum_ != 0.0) {
+            const int direction = scroll_accum_ > 0.0 ? -1 : 1;     // wheel up = previous slot
+            selected_slot_ = step_selection(selected_slot_, direction, BlockInventory::kHotbarSlots);
+            item_name_until_ = now + 1.5;
+        }
+    }
+    scroll_accum_ = 0.0;
+
+    if (drop_item && screen_ == Screen::None && !rules.infinite_blocks && mode_ != GameMode::Spectator) {
+        const bool whole = glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS;
+        const BlockSlot dropped = inventory_.drop(selected_slot_, whole);
+        if (!dropped.empty()) {
+            // There are no item entities yet, so a dropped item is simply gone.
+            show_notice("Dropped " + std::to_string(dropped.count) + " x " + std::string(block_name(dropped.block)));
+        }
+    }
+}
+
+void Game::close_inventory() {
+    if (!carried_.empty() && !rules_for(mode_).infinite_blocks) {
+        (void)inventory_.add(carried_.block, carried_.count);
+    }
+    carried_ = BlockSlot{};
+}
+
+void Game::click_inventory_slot(int slot, bool right_click) {
+    const BlockSlot current = inventory_.at(slot);
+    auto swap_with_carried = [&]() {
+        inventory_.set(slot, carried_.block, carried_.count);
+        carried_ = current;
+    };
+    if (!right_click) {
+        if (carried_.empty()) {
+            carried_ = current;
+            inventory_.set(slot, Block::Air, 0);
+        } else if (!current.empty() && current.block == carried_.block) {
+            const int moved = std::min(carried_.count, BlockInventory::kMaxStack - current.count);
+            inventory_.set(slot, current.block, current.count + moved);
+            carried_.count -= moved;
+            if (carried_.count <= 0) carried_ = BlockSlot{};
+        } else {
+            swap_with_carried();
+        }
+        return;
+    }
+    if (carried_.empty()) {
+        if (current.empty()) return;
+        const int taken = (current.count + 1) / 2;            // right click takes half
+        carried_ = BlockSlot{current.block, taken};
+        inventory_.set(slot, current.block, current.count - taken);
+    } else if (current.empty() || current.block == carried_.block) {
+        if (!current.empty() && current.count >= BlockInventory::kMaxStack) return;
+        inventory_.set(slot, carried_.block, (current.empty() ? 0 : current.count) + 1);   // right click puts one
+        if (--carried_.count <= 0) carried_ = BlockSlot{};
+    } else {
+        swap_with_carried();
+    }
+}
+
+void Game::update_inventory_screen() {
+    const bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    const bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    const bool left_click = left && !previous_left_;
+    const bool right_click = right && !previous_right_;
+    previous_left_ = left;
+    previous_right_ = right;
+    previous_middle_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+    if (!left_click && !right_click) return;
+
+    const InventoryLayout layout = layout_inventory(gui_.width(), gui_.height());
+    const int palette = mode_ == GameMode::Creative
+        ? palette_at(layout, static_cast<int>(kPalette.size()), cursor_x_, cursor_y_) : -1;
+    const int slot = slot_at(layout, cursor_x_, cursor_y_);
+    if (palette >= 0) {
+        if (left_click) {
+            const Block block = kPalette[static_cast<std::size_t>(palette)];
+            carried_ = (!carried_.empty() && carried_.block == block) ? BlockSlot{} : BlockSlot{block, 64};
+        }
+    } else if (slot >= 0) {
+        click_inventory_slot(slot, right_click);
+    } else if (!layout.panel.contains(cursor_x_, cursor_y_)) {
+        carried_ = BlockSlot{};   // clicking outside throws the carried stack away
+    }
+}
+
+void Game::apply_pause_result(const PauseResult& result) {
+    if (result.mode_changed) apply_game_mode(mode_, false);
+    if (result.render_distance_changed) world_.set_render_distance(settings_.render_distance);
+    if (result.vsync_changed) glfwSwapInterval(settings_.vsync ? 1 : 0);
+    if (result.fullscreen_changed) toggle_fullscreen();
+    if (result.settings_changed) {
+        settings_.clamp();
+        settings_dirty_ = true;
+    }
+    if (result.show_controls) set_screen(Screen::Controls);
+    if (result.resume) set_screen(Screen::None);
+    if (result.quit) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+}
+
+void Game::update_pause_menu() {
+    const bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    const bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    const bool left_click = left && !previous_left_;
+    const bool right_click = right && !previous_right_;
+    previous_left_ = left;
+    previous_right_ = right;
+    previous_middle_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+
+    const bool up = key_pressed_once(GLFW_KEY_UP);
+    const bool down = key_pressed_once(GLFW_KEY_DOWN);
+    const bool key_left = key_pressed_once(GLFW_KEY_LEFT);
+    const bool key_right = key_pressed_once(GLFW_KEY_RIGHT);
+    const bool enter = key_pressed_once(GLFW_KEY_ENTER) || key_pressed_once(GLFW_KEY_KP_ENTER) || key_pressed_once(GLFW_KEY_SPACE);
+
+    if (screen_ == Screen::Controls) {
+        if (left_click) set_screen(Screen::Pause);
+        return;
+    }
+    if (screen_ != Screen::Pause) return;
+
+    const ListLayout layout = layout_list(static_cast<std::size_t>(kPauseItemCount), gui_.width(), gui_.height());
+    const int hover = item_at(layout, cursor_x_, cursor_y_);
+    if (hover >= 0) pause_index_ = hover;
+    if (up) pause_index_ = step_selection(pause_index_, -1, kPauseItemCount);
+    if (down) pause_index_ = step_selection(pause_index_, 1, kPauseItemCount);
+
+    int direction = 2;   // 2 = nothing happened
+    if (enter) direction = 0;
+    else if (key_left) direction = -1;
+    else if (key_right) direction = 1;
+    else if (left_click && hover >= 0) direction = 0;
+    else if (right_click && hover >= 0) direction = -1;
+    if (direction == 2) return;
+    apply_pause_result(pause_activate(static_cast<PauseItem>(pause_index_), direction, settings_, mode_));
 }
 
 void Game::update(float delta_time) {
-    if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(window_, GLFW_TRUE);
-
-    const bool tab = glfwGetKey(window_, GLFW_KEY_TAB) == GLFW_PRESS;
-    if (tab && !previous_tab_) {
-        mouse_captured_ = !mouse_captured_;
-        glfwSetInputMode(window_, GLFW_CURSOR, mouse_captured_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-        first_mouse_ = true;
-    }
-    previous_tab_ = tab;
+    const bool escape = key_pressed_once(GLFW_KEY_ESCAPE);
+    const bool open_inventory = key_pressed_once(GLFW_KEY_E);
+    const bool drop_item = key_pressed_once(GLFW_KEY_Q);
     handle_hotkeys();
+    handle_gameplay_keys(escape, open_inventory, drop_item);
+    update_cursor();
 
-    for (int i = 0; i < 6; ++i) {
-        const int key = GLFW_KEY_1 + i;
-        const bool down = glfwGetKey(window_, key) == GLFW_PRESS;
-        if (down && !previous_keys_[i]) selected_block_ = i;
-        previous_keys_[i] = down;
-    }
-
-    update_player(delta_time);
     world_.update_streaming(floor_to_int(player_.position.x), floor_to_int(player_.position.z));
     world_.pump_jobs();
-    if (mouse_captured_) handle_block_clicks();
+
+    if (screen_ == Screen::Pause || screen_ == Screen::Controls) {
+        update_pause_menu();       // the game is paused
+        return;
+    }
+    if (screen_ == Screen::Inventory) update_inventory_screen();
+
+    update_player(delta_time, screen_ == Screen::None);
+    update_vitals(delta_time);
+    update_target();
+    if (screen_ == Screen::None) {
+        handle_block_interaction(delta_time);
+    } else {
+        has_target_ = false;
+        mining_active_ = false;
+        mining_progress_ = 0.0F;
+    }
 }
 
-void Game::render() {
-    int width = 0, height = 0;
+void Game::take_screenshot() {
+    screenshot_requested_ = false;
+    int width = 0;
+    int height = 0;
     glfwGetFramebufferSize(window_, &width, &height);
-    if (height <= 0 || width <= 0) return;
-    glViewport(0, 0, width, height);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (width <= 0 || height <= 0) return;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+    try {
+        const std::filesystem::path folder = std::filesystem::path(settings_.data_dir) / "screenshots";
+        std::filesystem::create_directories(folder);
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::filesystem::path file = folder / ("minecpp-" + std::to_string(seconds) + ".png");
+        for (int n = 2; std::filesystem::exists(file) && n < 1000; ++n) {
+            file = folder / ("minecpp-" + std::to_string(seconds) + "-" + std::to_string(n) + ".png");
+        }
+        write_png_file(file, width, height, pixels, true);
+        show_notice("Saved screenshot " + file.filename().string());
+        std::cout << "Screenshot: " << file.string() << '\n';
+    } catch (const std::exception& problem) {
+        show_notice("Screenshot failed");
+        std::cerr << "Screenshot failed: " << problem.what() << '\n';
+    }
+}
 
-    const double aspect = static_cast<double>(width) / static_cast<double>(height);
+void Game::draw_player_model() const {
+    glDisable(GL_TEXTURE_2D);
+    glPushMatrix();
+    glTranslatef(player_.position.x, player_.position.y, player_.position.z);
+    glRotatef(-player_.yaw, 0.0F, 1.0F, 0.0F);
+    glScalef(0.9F, 0.9F, 0.9F);
+    draw_box({-0.125F, 0.0F, -0.25F}, {0.125F, 0.75F, 0.25F}, 0.25F, 0.25F, 0.60F);     // legs
+    draw_box({-0.125F, 0.75F, -0.25F}, {0.125F, 1.5F, 0.25F}, 0.00F, 0.65F, 0.70F);     // torso
+    draw_box({-0.25F, 1.5F, -0.25F}, {0.25F, 2.0F, 0.25F}, 0.76F, 0.58F, 0.45F);        // head
+    glColor3f(0.15F, 0.15F, 0.25F);                                                      // eyes on the front
+    glBegin(GL_QUADS);
+    for (const float z : {-0.15F, 0.07F}) {
+        glVertex3f(0.252F, 1.72F, z); glVertex3f(0.252F, 1.72F, z + 0.08F);
+        glVertex3f(0.252F, 1.80F, z + 0.08F); glVertex3f(0.252F, 1.80F, z);
+    }
+    glEnd();
+    glPopMatrix();
+}
+
+void Game::render_world(const Vec3& eye, float yaw, float pitch, double aspect) {
     const double near_plane = 0.08;
     const double far_plane = 180.0;
     const double top = near_plane * std::tan(static_cast<double>(radians(settings_.fov)) * 0.5);
@@ -450,14 +1000,14 @@ void Game::render() {
 
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
-    glRotatef(-player_.pitch, 1.0F, 0.0F, 0.0F);
-    glRotatef(90.0F + player_.yaw, 0.0F, 1.0F, 0.0F);
-    const Vec3 eye = player_.position + Vec3{0.0F, 1.62F, 0.0F};
+    glRotatef(-pitch, 1.0F, 0.0F, 0.0F);
+    glRotatef(90.0F + yaw, 0.0F, 1.0F, 0.0F);
     glTranslatef(-eye.x, -eye.y, -eye.z);
 
     // OpenGL 1.1 client arrays avoid a glColor/glVertex call for every vertex.
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
+    const auto stride = static_cast<GLsizei>(sizeof(MeshVertex));
     if (textured_) {
         glEnable(GL_TEXTURE_2D);
         glBindTexture(GL_TEXTURE_2D, atlas_texture_);
@@ -468,25 +1018,41 @@ void Game::render() {
     for (const auto& [position, chunk] : world_.chunks()) {
         (void)position;
         if (!chunk.mesh_ready || chunk.mesh.empty()) continue;
-        const auto stride = static_cast<GLsizei>(sizeof(MeshVertex));
         glVertexPointer(3, GL_FLOAT, stride, static_cast<const void*>(&chunk.mesh.front().x));
         glColorPointer(3, GL_FLOAT, stride, static_cast<const void*>(&chunk.mesh.front().r));
         if (textured_) glTexCoordPointer(2, GL_FLOAT, stride, static_cast<const void*>(&chunk.mesh.front().u));
         glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(chunk.mesh.size()));
     }
+    glDisableClientState(GL_COLOR_ARRAY);
+    if (textured_) glDisable(GL_ALPHA_TEST);
+
+    // Water: blended, drawn after the solid blocks, without writing depth.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    if (textured_) glColor4f(1.0F, 1.0F, 1.0F, 0.72F);
+    else glColor4f(0.20F, 0.40F, 0.85F, 0.62F);
+    for (const auto& [position, chunk] : world_.chunks()) {
+        (void)position;
+        if (!chunk.mesh_ready || chunk.water_mesh.empty()) continue;
+        glVertexPointer(3, GL_FLOAT, stride, static_cast<const void*>(&chunk.water_mesh.front().x));
+        if (textured_) glTexCoordPointer(2, GL_FLOAT, stride, static_cast<const void*>(&chunk.water_mesh.front().u));
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(chunk.water_mesh.size()));
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
     if (textured_) {
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-        glDisable(GL_ALPHA_TEST);
         glDisable(GL_TEXTURE_2D);
     }
-    glDisableClientState(GL_COLOR_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
 
-    BlockPos targeted_block{}, adjacent_air{};
-    if (raycast(targeted_block, adjacent_air)) {
-        const float x0 = static_cast<float>(targeted_block.x) - 0.002F;
-        const float y0 = static_cast<float>(targeted_block.y) - 0.002F;
-        const float z0 = static_cast<float>(targeted_block.z) - 0.002F;
+    if (camera_ != Camera::FirstPerson) draw_player_model();
+
+    if (has_target_) {
+        const float x0 = static_cast<float>(target_.x) - 0.002F;
+        const float y0 = static_cast<float>(target_.y) - 0.002F;
+        const float z0 = static_cast<float>(target_.z) - 0.002F;
         const float x1 = x0 + 1.004F;
         const float y1 = y0 + 1.004F;
         const float z1 = z0 + 1.004F;
@@ -509,101 +1075,249 @@ void Game::render() {
         glEnd();
         glLineWidth(1.0F);
     }
+}
 
-    glDisable(GL_DEPTH_TEST);
-    glMatrixMode(GL_PROJECTION);
-    glPushMatrix();
-    glLoadIdentity();
-    glOrtho(-aspect, aspect, -1.0, 1.0, -1.0, 1.0);
-    glMatrixMode(GL_MODELVIEW);
-    glPushMatrix();
-    glLoadIdentity();
-    glColor3f(0.08F, 0.08F, 0.08F);
-    glLineWidth(3.0F);
-    glBegin(GL_LINES);
-    glVertex2f(-0.018F, 0.0F); glVertex2f(0.018F, 0.0F);
-    glVertex2f(0.0F, -0.032F); glVertex2f(0.0F, 0.032F);
-    glEnd();
-    glColor3f(1.0F, 1.0F, 1.0F);
-    glLineWidth(1.0F);
-    glBegin(GL_LINES);
-    glVertex2f(-0.018F, 0.0F); glVertex2f(0.018F, 0.0F);
-    glVertex2f(0.0F, -0.032F); glVertex2f(0.0F, 0.032F);
-    glEnd();
+void Game::render() {
+    int width = 0;
+    int height = 0;
+    glfwGetFramebufferSize(window_, &width, &height);
+    if (height <= 0 || width <= 0) return;
+    glViewport(0, 0, width, height);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const double aspect = static_cast<double>(width) / static_cast<double>(height);
 
-    // Six-slot visual hotbar; the selected item is outlined in gold.
-    constexpr float slot_width = 0.09F;
-    constexpr float slot_gap = 0.018F;
-    constexpr float slot_bottom = -0.91F;
-    constexpr float slot_top = -0.77F;
-    constexpr float total_width = slot_width * 6.0F + slot_gap * 5.0F;
-    const float hotbar_left = -total_width * 0.5F;
-    glColor3f(0.08F, 0.08F, 0.08F);
-    glBegin(GL_QUADS);
-    glVertex2f(hotbar_left - 0.025F, slot_bottom - 0.025F);
-    glVertex2f(hotbar_left + total_width + 0.025F, slot_bottom - 0.025F);
-    glVertex2f(hotbar_left + total_width + 0.025F, slot_top + 0.025F);
-    glVertex2f(hotbar_left - 0.025F, slot_top + 0.025F);
-    glEnd();
-    for (std::size_t i = 0; i < kHotbar.size(); ++i) {
-        const float x0 = hotbar_left + static_cast<float>(i) * (slot_width + slot_gap);
-        const float x1 = x0 + slot_width;
-        glColor3f(static_cast<int>(i) == selected_block_ ? 1.0F : 0.42F,
-                  static_cast<int>(i) == selected_block_ ? 0.78F : 0.42F,
-                  static_cast<int>(i) == selected_block_ ? 0.16F : 0.42F);
-        glBegin(GL_QUADS);
-        glVertex2f(x0, slot_bottom); glVertex2f(x1, slot_bottom);
-        glVertex2f(x1, slot_top); glVertex2f(x0, slot_top);
-        glEnd();
-        if (textured_) {
-            // Grass shows its top, every other block its side texture.
-            const FaceKind kind = kHotbar[i] == Block::Grass ? FaceKind::Top : FaceKind::Side;
-            const UvRect uv = uv_table_.uv[static_cast<std::size_t>(tile_for(kHotbar[i], kind))];
-            glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, atlas_texture_);
-            glEnable(GL_ALPHA_TEST);
-            glAlphaFunc(GL_GREATER, 0.5F);
-            glColor3f(1.0F, 1.0F, 1.0F);
-            glBegin(GL_QUADS);
-            glTexCoord2f(uv.u0, uv.v1); glVertex2f(x0 + 0.012F, slot_bottom + 0.018F);
-            glTexCoord2f(uv.u1, uv.v1); glVertex2f(x1 - 0.012F, slot_bottom + 0.018F);
-            glTexCoord2f(uv.u1, uv.v0); glVertex2f(x1 - 0.012F, slot_top - 0.018F);
-            glTexCoord2f(uv.u0, uv.v0); glVertex2f(x0 + 0.012F, slot_top - 0.018F);
-            glEnd();
-            glDisable(GL_ALPHA_TEST);
-            glDisable(GL_TEXTURE_2D);
+    // Third person pulls the camera back (or in front) until it would hit a block.
+    Vec3 eye = eye_position();
+    float yaw = player_.yaw;
+    float pitch = player_.pitch;
+    if (camera_ != Camera::FirstPerson) {
+        const Vec3 direction = look_direction();
+        const float sign = camera_ == Camera::ThirdBack ? -1.0F : 1.0F;
+        if (camera_ == Camera::ThirdFront) {
+            yaw += 180.0F;
+            pitch = -pitch;
+        }
+        float reach = 0.0F;
+        for (float distance = 0.2F; distance <= 4.0F; distance += 0.1F) {
+            const Vec3 point = eye + direction * (sign * distance);
+            if (is_solid(world_.get_block(floor_to_int(point.x), floor_to_int(point.y), floor_to_int(point.z)))) break;
+            reach = distance;
+        }
+        eye = eye + direction * (sign * reach);
+    }
+    render_world(eye, yaw, pitch, aspect);
+
+    gui_.begin(width, height);
+    const float view_width = gui_.width();
+    const float view_height = gui_.height();
+    if (!hud_hidden_) {
+        if (camera_ == Camera::FirstPerson && head_in_water()) gui_.rect(0.0F, 0.0F, view_width, view_height, 0.05F, 0.20F, 0.55F, 0.45F);
+        if (damage_flash_ > 0.0F) gui_.rect(0.0F, 0.0F, view_width, view_height, 0.80F, 0.0F, 0.0F, std::min(0.45F, damage_flash_));
+        draw_hud();
+        if (show_debug_) draw_debug_text();
+    }
+    if (screen_ == Screen::Pause) draw_pause_menu();
+    else if (screen_ == Screen::Controls) draw_controls();
+    else if (screen_ == Screen::Inventory) draw_inventory();
+    gui_.end();
+
+    if (screenshot_requested_) take_screenshot();
+}
+
+void Game::draw_hud() {
+    const GameModeRules rules = rules_for(mode_);
+    const float view_width = gui_.width();
+    const float view_height = gui_.height();
+    const float cx = view_width * 0.5F;
+    const float cy = view_height * 0.5F;
+    const double now = glfwGetTime();
+
+    // Crosshair.
+    if (screen_ == Screen::None && camera_ != Camera::ThirdFront) {
+        gui_.rect(cx - 4.5F, cy - 1.0F, 10.0F, 2.0F, 0.0F, 0.0F, 0.0F, 0.35F);
+        gui_.rect(cx - 1.0F, cy - 4.5F, 2.0F, 10.0F, 0.0F, 0.0F, 0.0F, 0.35F);
+        gui_.rect(cx - 4.0F, cy - 0.5F, 9.0F, 1.0F, 1.0F, 1.0F, 1.0F, 0.9F);
+        gui_.rect(cx - 0.5F, cy - 4.0F, 1.0F, 9.0F, 1.0F, 1.0F, 1.0F, 0.9F);
+    }
+    if (mining_progress_ > 0.0F) {
+        gui_.rect(cx - 10.0F, cy + 9.0F, 20.0F, 2.0F, 0.15F, 0.15F, 0.15F, 0.8F);
+        gui_.rect(cx - 10.0F, cy + 9.0F, 20.0F * std::min(1.0F, mining_progress_), 2.0F, 0.95F, 0.9F, 0.25F, 1.0F);
+    }
+
+    const HotbarLayout hotbar = layout_hotbar(view_width, view_height);
+    if (rules.shows_hotbar) {
+        if (hotbar_sprite_.ok()) {
+            gui_.sprite(hotbar_sprite_, hotbar.bar);
         } else {
-            const Color3 color = block_color(kHotbar[i]);
-            glColor3f(color.r, color.g, color.b);
-            glBegin(GL_QUADS);
-            glVertex2f(x0 + 0.012F, slot_bottom + 0.018F);
-            glVertex2f(x1 - 0.012F, slot_bottom + 0.018F);
-            glVertex2f(x1 - 0.012F, slot_top - 0.018F);
-            glVertex2f(x0 + 0.012F, slot_top - 0.018F);
-            glEnd();
+            gui_.rect(hotbar.bar, 0.08F, 0.08F, 0.08F, 0.75F);
+            for (const GuiRect& slot : hotbar.slots) gui_.rect(slot.x - 1.0F, slot.y - 1.0F, slot.w + 2.0F, slot.h + 2.0F, 0.38F, 0.38F, 0.38F, 0.9F);
+        }
+        for (int i = 0; i < BlockInventory::kHotbarSlots; ++i) {
+            const GuiRect& area = hotbar.slots[static_cast<std::size_t>(i)];
+            const BlockSlot& slot = inventory_.at(i);
+            if (slot.empty()) continue;
+            gui_.block_icon(slot.block, area);
+            if (!rules.infinite_blocks && slot.count > 1) {
+                const std::string count = std::to_string(slot.count);
+                gui_.text(area.x + area.w - static_cast<float>(text_width(count)) + 1.0F, area.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+            }
+        }
+        const GuiRect selected = {hotbar.bar.x - 1.0F + static_cast<float>(selected_slot_) * 20.0F, hotbar.bar.y - 1.0F, 24.0F, 24.0F};
+        if (selection_sprite_.ok()) gui_.sprite(selection_sprite_, selected);
+        else gui_.outline(selected, 2.0F, 1.0F, 0.85F, 0.25F);
+
+        const BlockSlot& held = inventory_.at(selected_slot_);
+        if (now < item_name_until_ && !held.empty()) {
+            const float name_y = hotbar.bar.y - (rules.uses_health ? 32.0F : 20.0F);
+            gui_.text_centered(cx, name_y, std::string(block_name(held.block)), 1.0F, 1.0F, 1.0F);
         }
     }
 
-    glPopMatrix();
-    glMatrixMode(GL_PROJECTION);
-    glPopMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glEnable(GL_DEPTH_TEST);
+    // Hearts, and air bubbles while swimming.
+    if (rules.uses_health) {
+        const float row_y = hotbar.bar.y - 10.0F;
+        for (int i = 0; i < 10; ++i) {
+            const float x = hotbar.bar.x + static_cast<float>(i) * 8.0F;
+            const float remaining = vitals_.health - static_cast<float>(i) * 2.0F;
+            const GuiRect heart{x, row_y, 9.0F, 9.0F};
+            if (heart_container_.ok()) {
+                gui_.sprite(heart_container_, heart);
+                if (remaining >= 2.0F) gui_.sprite(heart_full_, heart);
+                else if (remaining >= 1.0F) gui_.sprite(heart_half_, heart);
+            } else {
+                gui_.rect(heart, 0.15F, 0.0F, 0.0F, 0.9F);
+                if (remaining >= 2.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 7.0F, 7.0F, 0.88F, 0.1F, 0.1F);
+                else if (remaining >= 1.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 3.5F, 7.0F, 0.88F, 0.1F, 0.1F);
+            }
+        }
+        if (head_in_water() || vitals_.air < kMaxAirSeconds) {
+            const int bubbles = static_cast<int>(std::ceil(std::max(0.0F, vitals_.air) / kMaxAirSeconds * 10.0F));
+            for (int i = 0; i < bubbles; ++i) {
+                const GuiRect bubble{hotbar.bar.x + hotbar.bar.w - 9.0F - static_cast<float>(i) * 8.0F, row_y - 10.0F, 9.0F, 9.0F};
+                if (air_sprite_.ok()) gui_.sprite(air_sprite_, bubble);
+                else gui_.rect(bubble.x + 1.0F, bubble.y + 1.0F, 7.0F, 7.0F, 0.55F, 0.8F, 1.0F, 0.9F);
+            }
+        }
+    }
+
+    if (now < notice_until_) gui_.text_centered(cx, 12.0F, notice_, 1.0F, 1.0F, 1.0F);
+    if (mode_ == GameMode::Spectator) gui_.text_centered(cx, view_height - 14.0F, "SPECTATOR MODE", 0.8F, 0.8F, 0.8F);
+}
+
+void Game::draw_debug_text() {
+    std::vector<std::string> lines;
+    const Vec3& p = player_.position;
+    lines.push_back(std::string("MineCPP ") + kVersion + " (OpenGL 2.1)");
+    lines.push_back(std::to_string(fps_) + " fps, vsync " + (settings_.vsync ? "on" : "off"));
+    lines.push_back("XYZ: " + format_fixed(p.x, 3) + " / " + format_fixed(p.y, 3) + " / " + format_fixed(p.z, 3));
+    lines.push_back("Block: " + std::to_string(floor_to_int(p.x)) + " " + std::to_string(floor_to_int(p.y)) + " " + std::to_string(floor_to_int(p.z)));
+    lines.push_back("Chunk: " + std::to_string(floor_div(floor_to_int(p.x), kChunkSize)) + " " +
+                    std::to_string(floor_div(floor_to_int(p.z), kChunkSize)));
+    lines.push_back("Facing: " + facing_name(player_.yaw) + " (" + format_fixed(player_.yaw, 1) + " / " + format_fixed(player_.pitch, 1) + ")");
+    lines.push_back("Chunks: " + std::to_string(world_.loaded_chunk_count()) + " loaded, " + std::to_string(world_.pending_job_count()) + " jobs");
+    lines.push_back("Seed: " + std::to_string(world_.seed()) + ", render distance " + std::to_string(world_.render_distance()));
+    lines.push_back("Game mode: " + std::string(game_mode_title(mode_)) + (flying_ ? ", flying" : "") +
+                    (sprinting_ ? ", sprinting" : "") + (sneaking_ ? ", sneaking" : "") + (body_in_water() ? ", in water" : ""));
+    if (rules_for(mode_).uses_health) {
+        lines.push_back("Health: " + format_fixed(vitals_.health, 1) + "  Air: " + format_fixed(vitals_.air, 1) + " s");
+    }
+    if (has_target_) {
+        lines.push_back("Looking at: " + std::string(block_name(world_.get_block(target_.x, target_.y, target_.z))) + " " +
+                        std::to_string(target_.x) + " " + std::to_string(target_.y) + " " + std::to_string(target_.z));
+    }
+    float y = 2.0F;
+    for (const std::string& line : lines) {
+        gui_.rect(1.0F, y - 1.0F, static_cast<float>(text_width(line)) + 3.0F, 8.0F, 0.0F, 0.0F, 0.0F, 0.45F);
+        gui_.text(2.0F, y, line, 0.95F, 0.95F, 0.95F);
+        y += 8.0F;
+    }
+}
+
+void Game::draw_pause_menu() {
+    const float view_width = gui_.width();
+    const float view_height = gui_.height();
+    gui_.rect(0.0F, 0.0F, view_width, view_height, 0.0F, 0.0F, 0.0F, 0.55F);
+    const ListLayout layout = layout_list(static_cast<std::size_t>(kPauseItemCount), view_width, view_height);
+    gui_.text_centered(view_width * 0.5F, layout.title_y, "GAME MENU", 1.0F, 1.0F, 1.0F, 2.0F);
+    for (int i = 0; i < kPauseItemCount; ++i) {
+        const std::string label = pause_label(static_cast<PauseItem>(i), settings_, mode_);
+        gui_.button(layout.items[static_cast<std::size_t>(i)], label, i == pause_index_);
+    }
+    gui_.text(2.0F, view_height - 8.0F, std::string("MineCPP ") + kVersion + "   Arrows/Enter or mouse. Right click = back", 0.6F, 0.6F, 0.6F);
+}
+
+void Game::draw_controls() {
+    const float view_width = gui_.width();
+    const float view_height = gui_.height();
+    gui_.rect(0.0F, 0.0F, view_width, view_height, 0.0F, 0.0F, 0.0F, 0.75F);
+    gui_.text_centered(view_width * 0.5F, 4.0F, "CONTROLS", 1.0F, 1.0F, 1.0F, 2.0F);
+    float y = 20.0F;
+    const float centre = view_width * 0.5F;
+    for (const ControlHelp& line : kControlHelp) {
+        const float keys_width = static_cast<float>(text_width(line.keys));
+        gui_.text(centre - 4.0F - keys_width, y, line.keys, 1.0F, 0.85F, 0.30F);
+        gui_.text(centre + 4.0F, y, line.action, 0.95F, 0.95F, 0.95F);
+        y += 7.0F;
+    }
+    gui_.text_centered(centre, view_height - 8.0F, "ESC OR CLICK: BACK", 0.7F, 0.7F, 0.7F);
+}
+
+void Game::draw_inventory() {
+    const float view_width = gui_.width();
+    const float view_height = gui_.height();
+    const bool creative = mode_ == GameMode::Creative;
+    gui_.rect(0.0F, 0.0F, view_width, view_height, 0.0F, 0.0F, 0.0F, 0.45F);
+    const InventoryLayout layout = layout_inventory(view_width, view_height);
+    gui_.rect(layout.panel.x - 1.0F, layout.panel.y - 1.0F, layout.panel.w + 2.0F, layout.panel.h + 2.0F, 0.08F, 0.08F, 0.08F);
+    gui_.rect(layout.panel, 0.77F, 0.77F, 0.77F);
+    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 6.0F, creative ? "CREATIVE BLOCKS" : "INVENTORY", 0.25F, 0.25F, 0.25F, 1.0F, false);
+    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 74.0F, "BACKPACK", 0.25F, 0.25F, 0.25F, 1.0F, false);
+    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 132.0F, "HOTBAR", 0.25F, 0.25F, 0.25F, 1.0F, false);
+
+    const int hover_slot = slot_at(layout, cursor_x_, cursor_y_);
+    const int hover_palette = creative ? palette_at(layout, static_cast<int>(kPalette.size()), cursor_x_, cursor_y_) : -1;
+
+    auto draw_cell = [&](const GuiRect& r, bool hovered) {
+        gui_.rect(r.x - 1.0F, r.y - 1.0F, r.w + 2.0F, r.h + 2.0F, 0.35F, 0.35F, 0.35F);
+        gui_.rect(r, 0.55F, 0.55F, 0.55F);
+        if (hovered) gui_.rect(r, 1.0F, 1.0F, 1.0F, 0.35F);
+    };
+    if (creative) {
+        for (std::size_t i = 0; i < kPalette.size(); ++i) {
+            draw_cell(layout.palette[i], static_cast<int>(i) == hover_palette);
+            gui_.block_icon(kPalette[i], layout.palette[i]);
+        }
+    }
+    for (int i = 0; i < kInventorySlots; ++i) {
+        const GuiRect& r = layout.slots[static_cast<std::size_t>(i)];
+        draw_cell(r, i == hover_slot);
+        const BlockSlot& slot = inventory_.at(i);
+        if (slot.empty()) continue;
+        gui_.block_icon(slot.block, r);
+        if (slot.count > 1) {
+            const std::string count = std::to_string(slot.count);
+            gui_.text(r.x + r.w - static_cast<float>(text_width(count)) + 1.0F, r.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+        }
+    }
+    const GuiRect& chosen = layout.slots[static_cast<std::size_t>(selected_slot_)];
+    gui_.outline({chosen.x - 2.0F, chosen.y - 2.0F, chosen.w + 4.0F, chosen.h + 4.0F}, 1.0F, 1.0F, 0.85F, 0.25F);
+
+    if (!carried_.empty()) {
+        const GuiRect at{cursor_x_ - 8.0F, cursor_y_ - 8.0F, 16.0F, 16.0F};
+        gui_.block_icon(carried_.block, at);
+        if (carried_.count > 1) {
+            const std::string count = std::to_string(carried_.count);
+            gui_.text(at.x + at.w - static_cast<float>(text_width(count)) + 1.0F, at.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+        }
+    }
 }
 
 void Game::update_window_title(double now) {
-    if (now - last_title_update_ < 0.2) return;
+    if (now - last_title_update_ < 0.5) return;
     last_title_update_ = now;
     std::ostringstream title;
-    title << "MineCPP 0.3.0 | XYZ " << std::fixed << std::setprecision(1)
-          << player_.position.x << " " << player_.position.y << " " << player_.position.z
-          << " | " << block_name(kHotbar[static_cast<std::size_t>(selected_block_)])
-          << " | Chunks " << world_.loaded_chunk_count()
-          << " | Jobs " << world_.pending_job_count()
-          << " | FOV " << static_cast<int>(settings_.fov)
-          << " | " << (textured_ ? "textures" : "flat colours")
-          << " | " << (mouse_captured_ ? "Tab: unlock mouse" : "Tab: capture mouse");
-    if (now < notice_until_) title << " | " << notice_;
+    title << "MineCPP " << kVersion << " | " << game_mode_title(mode_) << " | " << fps_ << " FPS | "
+          << (textured_ ? "textures" : "flat colours");
     glfwSetWindowTitle(window_, title.str().c_str());
 }
 

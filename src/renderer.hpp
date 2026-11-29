@@ -1,7 +1,13 @@
 #pragma once
 
+#include "block_inventory.hpp"
+#include "gamemode.hpp"
+#include "gui.hpp"
 #include "math.hpp"
+#include "menu_layout.hpp"
+#include "pause_menu.hpp"
 #include "settings.hpp"
+#include "survival.hpp"
 #include "tiles.hpp"
 #include "world.hpp"
 
@@ -35,22 +41,60 @@ private:
         bool grounded = false;
     };
 
+    enum class Screen { None, Pause, Controls, Inventory };
+    enum class Camera { FirstPerson, ThirdBack, ThirdFront };
+
     static void mouse_callback(GLFWwindow* window, double x, double y);
+    static void scroll_callback(GLFWwindow* window, double x, double y);
     void on_mouse_move(double x, double y);
+
+    // Frame steps.
     void update(float delta_time);
-    void update_player(float delta_time);
-    void handle_block_clicks();
-    void render();
-    void update_window_title(double now);
-    void setup_textures();
     void handle_hotkeys();
+    void handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item);
+    void update_player(float delta_time, bool input);
+    void update_vitals(float delta_time);
+    void update_target();
+    void handle_block_interaction(float delta_time);
+    void update_pause_menu();
+    void update_inventory_screen();
+    void render();
+    void render_world(const Vec3& eye, float yaw, float pitch, double aspect);
+    void draw_player_model() const;
+    void draw_hud();
+    void draw_debug_text();
+    void draw_pause_menu();
+    void draw_controls();
+    void draw_inventory();
+    void update_window_title(double now);
+
+    // Helpers.
+    void setup_textures();
+    void load_hud_sprites();
     void toggle_fullscreen();
     void show_notice(const std::string& text);
+    void set_screen(Screen screen);
+    void apply_game_mode(GameMode mode, bool announce);
+    void apply_pause_result(const PauseResult& result);
+    void fill_creative_hotbar();
+    void respawn();
+    void choose_spawn();
+    void break_block(BlockPos position);
+    void take_screenshot();
+    void close_inventory();
+    void click_inventory_slot(int slot, bool right_click);
+    void update_cursor();
     [[nodiscard]] bool key_pressed_once(int key);
     [[nodiscard]] bool collides(const Vec3& feet_position) const;
+    [[nodiscard]] bool water_at(float x, float y, float z) const;
+    [[nodiscard]] bool body_in_water() const;
+    [[nodiscard]] bool head_in_water() const;
+    [[nodiscard]] float eye_height() const;
+    [[nodiscard]] Vec3 eye_position() const;
     [[nodiscard]] Vec3 look_direction() const;
     [[nodiscard]] bool raycast(BlockPos& hit, BlockPos& previous) const;
     [[nodiscard]] bool block_overlaps_player(BlockPos position) const;
+    [[nodiscard]] bool move_axis(int axis, float delta, bool no_clip, bool edge_guard);
 
     std::filesystem::path world_path_;
     Settings settings_;
@@ -59,21 +103,69 @@ private:
     World world_;
     GLFWwindow* window_ = nullptr;
     Player player_;
-    int selected_block_ = 0;
-    bool first_mouse_ = true;
-    bool mouse_captured_ = true;
-    double last_mouse_x_ = 0.0;
-    double last_mouse_y_ = 0.0;
-    double last_title_update_ = 0.0;
-    double last_save_ = 0.0;
+    Vec3 spawn_;
+
+    // Game state.
+    GameMode mode_ = GameMode::Creative;
+    BlockInventory inventory_;
+    int selected_slot_ = 0;
+    Vitals vitals_;
+    FallTracker fall_;
+    bool flying_ = false;
+    bool sneaking_ = false;
+    bool sprinting_ = false;
+    bool sprint_latched_ = false;
+    bool space_down_ = false;
+    bool w_down_ = false;
+    double last_space_press_ = -10.0;
+    double last_w_press_ = -10.0;
+    float damage_flash_ = 0.0F;
+    BlockSlot carried_;
+
+    // Interaction.
+    bool has_target_ = false;
+    BlockPos target_{};
+    BlockPos target_previous_{};
+    bool mining_active_ = false;
+    BlockPos mining_position_{};
+    float mining_progress_ = 0.0F;
+    double last_break_time_ = -10.0;
     bool previous_left_ = false;
     bool previous_right_ = false;
-    bool previous_tab_ = false;
-    bool previous_keys_[6]{};
+    bool previous_middle_ = false;
 
+    // View and screens.
+    Screen screen_ = Screen::None;
+    Camera camera_ = Camera::FirstPerson;
+    bool hud_hidden_ = false;
+    bool show_debug_ = false;
+    int pause_index_ = 0;
+    bool first_mouse_ = true;
+    double last_mouse_x_ = 0.0;
+    double last_mouse_y_ = 0.0;
+    double scroll_accum_ = 0.0;
+    float cursor_x_ = 0.0F;
+    float cursor_y_ = 0.0F;
+    bool screenshot_requested_ = false;
+    double last_title_update_ = 0.0;
+    double last_save_ = 0.0;
+    double fps_window_start_ = 0.0;
+    int fps_frames_ = 0;
+    int fps_ = 0;
+
+    // Rendering.
     unsigned int atlas_texture_ = 0;
     bool textured_ = false;
     TileUvTable uv_table_;
+    Gui gui_;
+    Sprite hotbar_sprite_;
+    Sprite selection_sprite_;
+    Sprite heart_container_;
+    Sprite heart_full_;
+    Sprite heart_half_;
+    Sprite air_sprite_;
+
+    // Window.
     bool settings_dirty_ = false;
     int windowed_x_ = 100;
     int windowed_y_ = 100;
@@ -82,6 +174,7 @@ private:
     std::map<int, bool> hotkey_state_;
     std::string notice_;
     double notice_until_ = 0.0;
+    double item_name_until_ = 0.0;
 };
 
 } // namespace minecpp

@@ -1,4 +1,5 @@
 #include "jar_importer.hpp"
+#include "gamemode.hpp"
 #include "jar_locator.hpp"
 #include "renderer.hpp"
 #include "settings.hpp"
@@ -24,19 +25,22 @@ struct Options {
     std::optional<std::string> jar;
     std::optional<std::string> minecraft_dir;
     std::optional<std::string> data_dir;
+    std::optional<std::string> game_mode;
     bool no_textures = false;
 };
 
 void print_help() {
     std::cout <<
-        "MineCPP 0.3.0 — native C++ voxel sandbox\n\n"
+        "MineCPP 0.5.0 — native C++ voxel sandbox\n\n"
         "Usage: minecpp [options]\n\n"
         "Textures come from your own Minecraft client jar. By default the newest\n"
         "version in your Minecraft folder (~/.minecraft/versions) is imported once\n"
-        "into minecpp-data/ and its block textures are used. Nothing is downloaded.\n\n"
+        "into minecpp-data/ and its block textures and HUD sprites are used. Nothing\n"
+        "is downloaded. To start the real game use minecpp-launcher instead.\n\n"
         "Options:\n"
         "  --world PATH             World save file (default: worlds/Default.mcw)\n"
         "  --seed NUMBER            World seed for a new world\n"
+        "  --gamemode MODE          survival, creative, adventure or spectator (default: creative)\n"
         "  --render-distance N      Chunk radius, 2..8 (default: 4)\n"
         "  --jar PATH               Use this client jar for textures\n"
         "  --minecraft-dir PATH     Minecraft folder to search for a client jar\n"
@@ -45,23 +49,19 @@ void print_help() {
         "  --settings PATH          Settings file (default: minecpp-settings.cfg)\n"
         "  -h, --help               Show this help\n\n"
         "Settings file (key = value): render_distance, fov, mouse_sensitivity, vsync,\n"
-        "fullscreen, window_width, window_height, textures, minecraft_dir, jar, data_dir.\n"
-        "Command-line options override the file.\n\n"
-        "Controls:\n"
-        "  W A S D                  Move\n"
-        "  Mouse                    Look around\n"
-        "  Space                    Jump\n"
-        "  Shift                    Sprint\n"
-        "  Left mouse               Break block\n"
-        "  Right mouse              Place block\n"
-        "  1..6                     Select block\n"
-        "  F11                      Fullscreen on/off\n"
-        "  V                        VSync on/off\n"
-        "  [ and ]                  Field of view -/+\n"
-        "  - and =                  Mouse sensitivity -/+\n"
-        "  Tab                      Release / capture mouse\n"
-        "  Escape                   Quit and save\n"
-        "Changes made with F11, V, [ ] and - = are saved to the settings file on exit.\n";
+        "fullscreen, window_width, window_height, game_mode, textures, minecraft_dir, jar,\n"
+        "data_dir. Command-line options override the file.\n\n"
+        "Controls (Esc > Controls... shows them in the game):\n"
+        "  W A S D                  Move          Space   Jump / swim up / fly up\n"
+        "  Space twice              Fly (creative)  Shift  Sneak / fly down\n"
+        "  Ctrl or W twice          Sprint        Mouse   Look\n"
+        "  Left click (hold)        Break block   Right click  Place block\n"
+        "  Middle click             Pick block    Wheel / 1..9   Hotbar slot\n"
+        "  Q (Ctrl+Q)               Drop one (stack)   E   Inventory\n"
+        "  Esc                      Menu with all settings and Save and quit\n"
+        "  F1 HUD   F2 screenshot   F3 debug   F4 next game mode   F5 camera\n"
+        "  F11 fullscreen   V vsync   [ ] FOV   - = mouse sensitivity\n"
+        "Settings changed in the game are saved to the settings file on exit.\n";
 }
 
 Options parse_options(int argc, char** argv) {
@@ -88,7 +88,13 @@ Options parse_options(int argc, char** argv) {
         else if (arg == "--minecraft-dir") result.minecraft_dir = value();
         else if (arg == "--data-dir") result.data_dir = value();
         else if (arg == "--settings") result.settings_path = value();
-        else if (arg == "--no-textures") result.no_textures = true;
+        else if (arg == "--gamemode") {
+            const std::string text = value();
+            minecpp::GameMode parsed{};
+            if (!minecpp::parse_game_mode(text, parsed))
+                throw std::runtime_error("Unknown game mode '" + text + "' (survival, creative, adventure, spectator)");
+            result.game_mode = std::string(minecpp::game_mode_name(parsed));
+        } else if (arg == "--no-textures") result.no_textures = true;
         else if (arg == "-h" || arg == "--help") {
             print_help();
             std::exit(0);
@@ -175,6 +181,7 @@ int main(int argc, char** argv) {
         if (options.jar) settings.jar = *options.jar;
         if (options.minecraft_dir) settings.minecraft_dir = *options.minecraft_dir;
         if (options.data_dir) settings.data_dir = *options.data_dir;
+        if (options.game_mode) settings.game_mode = *options.game_mode;
         if (options.no_textures) settings.textures = false;
         settings.clamp();
 

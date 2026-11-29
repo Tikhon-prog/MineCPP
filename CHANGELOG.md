@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 — Game modes, water, controls, hotbar
+
+- Four game modes (survival, creative, adventure, spectator) with their own rules (`gamemode.hpp`): survival has health, fall damage and drowning (`survival.hpp`), timed block breaking and a block inventory; creative has flying, instant breaking and free blocks; adventure cannot change blocks; spectator flies through blocks. Choose with `--gamemode`, the `game_mode` setting, F4 or the Esc menu.
+- Water: new `Block::Water` (not solid, own blended mesh `build_water_mesh`, tinted `water_still` from the jar), worldgen floods hollows to sea level, swimming physics, air bubbles, underwater overlay, spawn on dry land. No flowing yet.
+- Keys: F1 hide HUD, F2 screenshot (PNG), F3 debug screen, F4 game mode, F5 camera with a simple player model, Q / Ctrl+Q drop, E inventory (clickable; creative block palette), wheel and 1-9 hotbar, middle-click pick block, sneak (edge guard), Ctrl / double-W sprint, double-Space flight, vanilla walking speeds, jump height and gravity.
+- Hotbar: 9 slots with isometric block icons and counts, hearts and air bubbles; uses the jar's HUD sprites (1.20.2+ layout) when present, flat otherwise. New built-in 3x5 pixel font (`font.hpp`) for all text.
+- Full in-game menu on Esc: game mode, render distance (applied live), FOV, sensitivity, VSync, fullscreen, textures, controls list, save and quit. Esc no longer quits immediately.
+- Movement is stepped in small increments so fast movement cannot tunnel through blocks.
+- New tests: `minecpp_gameplay_tests`, `minecpp_menu_tests`; water cases in `minecpp_tests`.
+- Not compiled by the author; the first build is the first real test. Not done: item entities, crafting, tools, food, mobs, saved inventory, flowing water.
+
 ## 0.4.0 — Launcher starts the real Minecraft
 
 - `minecpp-launcher launch [VERSION|latest]` builds the same java command line as the official launcher from a version it already installed (`versions/`, `libraries/`, `assets/`) and starts the real game with an offline player. Merges `inheritsFrom` profiles (Fabric style), evaluates `rules` (os, arch, custom resolution), substitutes all `${...}` placeholders, supports `-Xmx`, window size, game folder and extra JVM/game arguments. `--dry-run` prints the command.
