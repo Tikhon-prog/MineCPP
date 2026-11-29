@@ -8,6 +8,7 @@
 #include "item_entity.hpp"
 #include "math.hpp"
 #include "menu_layout.hpp"
+#include "mobs.hpp"
 #include "pause_menu.hpp"
 #include "settings.hpp"
 #include "survival.hpp"
@@ -71,6 +72,12 @@ private:
     void render_world(const Vec3& eye, float yaw, float pitch, double aspect);
     void draw_player_model() const;
     void draw_item_entities() const;
+    void draw_mobs() const;
+    void update_mobs(float delta_time);
+    void try_spawn_mob(bool allow_hostile);
+    bool attack_mob();
+    [[nodiscard]] MobHit find_mob_target() const;
+    [[nodiscard]] bool block_between(const Vec3& from, const Vec3& direction, float distance) const;
     void update_item_entities(float delta_time);
     void draw_hud();
     void draw_debug_text();
@@ -148,6 +155,11 @@ private:
     CraftGrid craft_grid_{};
     CraftingBook crafting_ = CraftingBook::vanilla();
     ItemEntities item_entities_;
+    Mobs mobs_;
+    MobHit mob_target_;
+    float mob_spawn_timer_ = 3.0F;
+    float attack_charge_ = 1.0F;
+    bool mob_attack_latched_ = false;
     unsigned drop_counter_ = 0;
     ArmorSet armor_;
     std::vector<PaletteEntry> palette_;

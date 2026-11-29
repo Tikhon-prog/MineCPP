@@ -48,12 +48,32 @@ constexpr float kEyeHeight = 1.62F;
 constexpr float kSneakEyeHeight = 1.27F;
 constexpr float kReach = 5.0F;
 constexpr float kPi = 3.14159265358979323846F;
-constexpr const char* kVersion = "0.6.0";
+constexpr const char* kVersion = "0.8.0";
+constexpr float kAttackReach = 3.0F;
 
 // Blocks offered first by the creative inventory (items follow).
 constexpr std::array<Block, 8> kBlockPalette{
     Block::Grass, Block::Dirt, Block::Stone, Block::Sand, Block::Wood, Block::Leaves, Block::Bedrock, Block::Water
 };
+
+// Emits the six faces of a box (call between glBegin(GL_QUADS) and glEnd).
+void emit_box(float cx, float cy, float cz, float hx, float hy, float hz, const Color3& c) {
+    static constexpr float kShade[6] = {1.0F, 0.5F, 0.8F, 0.8F, 0.65F, 0.65F};
+    static constexpr float kFaces[6][4][3] = {
+        {{-1, 1, -1}, {-1, 1, 1}, {1, 1, 1}, {1, 1, -1}},      // top
+        {{-1, -1, -1}, {1, -1, -1}, {1, -1, 1}, {-1, -1, 1}},  // bottom
+        {{-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}},      // +z
+        {{-1, -1, -1}, {-1, 1, -1}, {1, 1, -1}, {1, -1, -1}},  // -z
+        {{-1, -1, -1}, {-1, -1, 1}, {-1, 1, 1}, {-1, 1, -1}},  // -x
+        {{1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, -1, 1}},      // +x
+    };
+    for (int f = 0; f < 6; ++f) {
+        glColor3f(c.r * kShade[f], c.g * kShade[f], c.b * kShade[f]);
+        for (int v = 0; v < 4; ++v) {
+            glVertex3f(cx + kFaces[f][v][0] * hx, cy + kFaces[f][v][1] * hy, cz + kFaces[f][v][2] * hz);
+        }
+    }
+}
 
 std::string slot_name(const BlockSlot& slot) {
     if (slot.is_item()) {
@@ -376,6 +396,8 @@ void Game::respawn() {
     last_position_ = player_.position;
     fall_ = FallTracker{};
     flying_ = mode_ == GameMode::Spectator;
+    mobs_.remove_kind(MobKind::Zombie);   // no spawn camping
+    attack_charge_ = 1.0F;
 }
 
 int Game::run() {
@@ -783,11 +805,15 @@ void Game::handle_block_interaction(float delta_time) {
     const bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
     const bool middle = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
 
+    // Left click on a mob attacks it; holding the button over it does not dig the block behind it.
+    if (left && !previous_left_ && screen_ == Screen::None && attack_mob()) mob_attack_latched_ = true;
+    if (!left || !mob_target_.hit) mob_attack_latched_ = false;
+
     // Breaking: instant in creative (repeats while held), timed in survival.
     const Block target_block = has_target_ ? world_.get_block(target_.x, target_.y, target_.z) : Block::Air;
     const bool breakable = has_target_ && rules.can_break && target_.y > 0 &&
                            (block_hardness(target_block) >= 0.0F || rules.instant_break);
-    if (left && breakable) {
+    if (left && breakable && !mob_attack_latched_) {
         if (!mining_active_ || !(mining_position_ == target_)) {
             mining_active_ = true;
             mining_position_ = target_;
@@ -1174,6 +1200,7 @@ void Game::update(float delta_time) {
     update_player(delta_time, screen_ == Screen::None);
     update_vitals(delta_time);
     update_item_entities(delta_time);
+    update_mobs(delta_time);
     update_target();
     if (screen_ == Screen::None) {
         handle_block_interaction(delta_time);
@@ -1213,22 +1240,176 @@ void Game::draw_item_entities() const {
             glTranslatef(e.position.x + 0.07F * static_cast<float>(k), e.position.y + bob + 0.1F * static_cast<float>(k) * 0.3F,
                          e.position.z + 0.05F * static_cast<float>(k));
             glRotatef(spin, 0.0F, 1.0F, 0.0F);
-            const float h = 0.12F;
-            const float shade[6] = {1.0F, 0.5F, 0.8F, 0.8F, 0.65F, 0.65F};
             glBegin(GL_QUADS);
-            auto face = [&](int s, float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2, float x3, float y3, float z3) {
-                glColor3f(c.r * shade[s], c.g * shade[s], c.b * shade[s]);
-                glVertex3f(x0, y0, z0); glVertex3f(x1, y1, z1); glVertex3f(x2, y2, z2); glVertex3f(x3, y3, z3);
-            };
-            face(0, -h, h, -h, -h, h, h, h, h, h, h, h, -h);
-            face(1, -h, -h, -h, h, -h, -h, h, -h, h, -h, -h, h);
-            face(2, -h, -h, h, h, -h, h, h, h, h, -h, h, h);
-            face(3, -h, -h, -h, -h, h, -h, h, h, -h, h, -h, -h);
-            face(4, -h, -h, -h, -h, -h, h, -h, h, h, -h, h, -h);
-            face(5, h, -h, -h, h, h, -h, h, h, h, h, -h, h);
+            emit_box(0.0F, 0.0F, 0.0F, 0.12F, 0.12F, 0.12F, c);
             glEnd();
             glPopMatrix();
         }
+    }
+    glColor3f(1.0F, 1.0F, 1.0F);
+    if (textured_) glEnable(GL_TEXTURE_2D);
+}
+
+// True when a solid block lies on the ray before `distance`.
+bool Game::block_between(const Vec3& from, const Vec3& direction, float distance) const {
+    for (float d = 0.1F; d < distance; d += 0.1F) {
+        const Vec3 point = from + direction * d;
+        if (is_solid(world_.get_block(floor_to_int(point.x), floor_to_int(point.y), floor_to_int(point.z)))) return true;
+    }
+    return false;
+}
+
+// The mob under the crosshair within arm's reach, unless a block hides it.
+MobHit Game::find_mob_target() const {
+    const Vec3 eye = eye_position();
+    const Vec3 direction = look_direction();
+    const MobHit hit = mobs_.raycast(eye, direction, kAttackReach);
+    if (hit.hit && block_between(eye, direction, hit.distance)) return MobHit{};
+    return hit;
+}
+
+// Left click on a mob. Damage is the held item's attack damage, scaled by how
+// charged the attack is (0.2 + 0.8 * charge^2), x1.5 for a falling critical hit.
+bool Game::attack_mob() {
+    if (mode_ == GameMode::Spectator) return false;
+    const MobHit target = find_mob_target();
+    if (!target.hit) return false;
+    const GameModeRules rules = rules_for(mode_);
+    const ItemInfo* tool = held_item();
+    float damage = tool != nullptr ? tool->attack_damage : 1.0F;
+    damage *= 0.2F + attack_charge_ * attack_charge_ * 0.8F;
+    const bool critical = attack_charge_ > 0.9F && !player_.grounded && player_.vertical_velocity < 0.0F &&
+                          !flying_ && !body_in_water();
+    if (critical) damage *= 1.5F;
+    (void)mobs_.hit(static_cast<std::size_t>(target.index), damage, player_.position, 1.0F);
+    attack_charge_ = 0.0F;
+    if (!rules.infinite_blocks) {
+        hunger_.add_exhaustion(0.1F);
+        if (tool != nullptr && tool->durability > 0) {
+            const std::string name = tool->name;
+            // Swords wear 1 per hit, other tools 2.
+            if (inventory_.wear(selected_slot_, tool->tool == ToolKind::Sword ? 1 : 2)) show_notice("Your " + name + " broke");
+        }
+    }
+    return true;
+}
+
+// Pigs on grass in every mode, zombies only where the player can be hurt.
+void Game::try_spawn_mob(bool allow_hostile) {
+    const int pigs = mobs_.count(MobKind::Pig);
+    const int zombies = mobs_.count(MobKind::Zombie);
+    const bool want_zombie = allow_hostile && zombies < 5 && (pigs >= 6 || mobs_.next_float() < 0.5F);
+    if (!want_zombie && pigs >= 6) return;
+    const MobKind kind = want_zombie ? MobKind::Zombie : MobKind::Pig;
+    const float angle = mobs_.next_float() * 6.2831853F;
+    const float distance = 14.0F + mobs_.next_float() * 12.0F;
+    const int x = floor_to_int(player_.position.x + std::cos(angle) * distance);
+    const int z = floor_to_int(player_.position.z + std::sin(angle) * distance);
+    if (!world_.is_chunk_loaded(x, z)) return;
+    // The topmost block of the column decides: no lakes, no tree tops, pigs only on grass.
+    for (int y = kWorldHeight - 3; y >= 1; --y) {
+        const Block block = world_.get_block(x, y, z);
+        if (block == Block::Air) continue;
+        if (is_liquid(block) || block == Block::Leaves || block == Block::Wood) return;
+        if (kind == MobKind::Pig && block != Block::Grass) return;
+        (void)mobs_.spawn(kind, {static_cast<float>(x) + 0.5F, static_cast<float>(y) + 1.01F, static_cast<float>(z) + 0.5F});
+        return;
+    }
+}
+
+void Game::update_mobs(float delta_time) {
+    const GameModeRules rules = rules_for(mode_);
+    const bool hostile = rules.uses_health && !rules.invulnerable;
+    const ItemInfo* tool = held_item();
+    attack_charge_ = std::min(1.0F, attack_charge_ + delta_time * (tool != nullptr ? tool->attack_speed : 4.0F));
+
+    const float bite = mobs_.update(delta_time, player_.position, hostile, [this](int x, int y, int z) {
+        if (!world_.is_chunk_loaded(x, z)) return MobCell::Solid;
+        const Block block = world_.get_block(x, y, z);
+        if (is_solid(block)) return MobCell::Solid;
+        return is_liquid(block) ? MobCell::Liquid : MobCell::Open;
+    });
+    if (bite > 0.0F && hostile) {
+        const float taken = vitals_.damage(armor_.reduce(bite));
+        if (taken > 0.0F) {
+            damage_flash_ = 0.6F;
+            hunger_.add_exhaustion(0.1F);
+        }
+        // update_vitals (right after this) notices a death and respawns.
+    }
+
+    // Loot: pigs drop 1-3 raw porkchops, zombies 0-2 rotten flesh.
+    for (const MobDeath& death : mobs_.take_dead()) {
+        const ItemInfo* loot = find_item_by_key(death.kind == MobKind::Pig ? "porkchop" : "rotten_flesh");
+        const int count = death.kind == MobKind::Pig ? mobs_.next_int(1, 3) : mobs_.next_int(0, 2);
+        if (loot != nullptr && count > 0) {
+            item_entities_.spawn(make_item_slot(loot->id, count), death.position + Vec3{0.0F, 0.4F, 0.0F}, {0.0F, 3.0F, 0.0F}, 0.5F);
+        }
+    }
+
+    mob_spawn_timer_ -= delta_time;
+    if (mob_spawn_timer_ <= 0.0F) {
+        mob_spawn_timer_ = 3.0F;
+        try_spawn_mob(hostile);
+    }
+    mobs_.despawn_far(player_.position, 56.0F);
+    mob_target_ = screen_ == Screen::None ? find_mob_target() : MobHit{};
+}
+
+// Mobs are built from a few coloured boxes; legs swing while walking, the body flashes red when hurt.
+void Game::draw_mobs() const {
+    if (mobs_.size() == 0) return;
+    glDisable(GL_TEXTURE_2D);
+    for (const Mob& m : mobs_.mobs()) {
+        const MobStats st = mob_stats(m.kind);
+        const float flash = m.hurt_timer > 0.0F ? std::min(1.0F, m.hurt_timer / 0.2F) : 0.0F;
+        auto tint = [flash](const Color3& c) {
+            return Color3{c.r + (1.0F - c.r) * 0.6F * flash, c.g * (1.0F - 0.6F * flash), c.b * (1.0F - 0.6F * flash)};
+        };
+        const float walking = std::min(1.0F, std::sqrt(m.velocity.x * m.velocity.x + m.velocity.z * m.velocity.z) / st.speed);
+        const float swing = m.on_ground ? std::sin(m.age * 9.0F) * 35.0F * walking : 0.0F;
+
+        glPushMatrix();
+        glTranslatef(m.position.x, m.position.y, m.position.z);
+        glRotatef(-m.yaw, 0.0F, 1.0F, 0.0F);   // local +X is the way it faces
+
+        // A leg hangs from the hip and swings around the Z axis.
+        auto leg = [&](float x, float z, float hip_y, float half_width, float length, float angle, const Color3& colour) {
+            glPushMatrix();
+            glTranslatef(x, hip_y, z);
+            glRotatef(angle, 0.0F, 0.0F, 1.0F);
+            glBegin(GL_QUADS);
+            emit_box(0.0F, -length * 0.5F, 0.0F, half_width, length * 0.5F, half_width, colour);
+            glEnd();
+            glPopMatrix();
+        };
+
+        if (m.kind == MobKind::Pig) {
+            const Color3 pink{0.93F, 0.66F, 0.65F};
+            const Color3 dark{0.80F, 0.50F, 0.50F};
+            glBegin(GL_QUADS);
+            emit_box(0.0F, 0.47F, 0.0F, 0.45F, 0.22F, 0.30F, tint(pink));    // body
+            emit_box(0.55F, 0.60F, 0.0F, 0.17F, 0.17F, 0.17F, tint(pink));   // head
+            emit_box(0.73F, 0.55F, 0.0F, 0.03F, 0.07F, 0.10F, tint(dark));   // snout
+            glEnd();
+            leg(0.28F, 0.17F, 0.25F, 0.08F, 0.25F, swing, tint(dark));
+            leg(0.28F, -0.17F, 0.25F, 0.08F, 0.25F, -swing, tint(dark));
+            leg(-0.28F, 0.17F, 0.25F, 0.08F, 0.25F, -swing, tint(dark));
+            leg(-0.28F, -0.17F, 0.25F, 0.08F, 0.25F, swing, tint(dark));
+        } else {
+            const Color3 skin{0.36F, 0.58F, 0.30F};
+            const Color3 shirt{0.20F, 0.48F, 0.58F};
+            const Color3 trousers{0.26F, 0.25F, 0.55F};
+            glBegin(GL_QUADS);
+            emit_box(0.0F, 1.125F, 0.0F, 0.125F, 0.375F, 0.25F, tint(shirt));   // torso
+            emit_box(0.0F, 1.75F, 0.0F, 0.25F, 0.25F, 0.25F, tint(skin));       // head
+            emit_box(0.40F, 1.35F, 0.37F, 0.35F, 0.12F, 0.12F, tint(skin));     // arms stretched forward
+            emit_box(0.40F, 1.35F, -0.37F, 0.35F, 0.12F, 0.12F, tint(skin));
+            glEnd();
+            leg(0.0F, 0.125F, 0.75F, 0.125F, 0.75F, swing, tint(trousers));
+            leg(0.0F, -0.125F, 0.75F, 0.125F, 0.75F, -swing, tint(trousers));
+        }
+        glPopMatrix();
     }
     glColor3f(1.0F, 1.0F, 1.0F);
     if (textured_) glEnable(GL_TEXTURE_2D);
@@ -1340,6 +1521,7 @@ void Game::render_world(const Vec3& eye, float yaw, float pitch, double aspect) 
     glDisableClientState(GL_VERTEX_ARRAY);
 
     draw_item_entities();
+    draw_mobs();
     if (camera_ != Camera::FirstPerson) draw_player_model();
 
     if (has_target_) {
@@ -1431,6 +1613,14 @@ void Game::draw_hud() {
         gui_.rect(cx - 1.0F, cy - 4.5F, 2.0F, 10.0F, 0.0F, 0.0F, 0.0F, 0.35F);
         gui_.rect(cx - 4.0F, cy - 0.5F, 9.0F, 1.0F, 1.0F, 1.0F, 1.0F, 0.9F);
         gui_.rect(cx - 0.5F, cy - 4.0F, 1.0F, 9.0F, 1.0F, 1.0F, 1.0F, 0.9F);
+    }
+    if (mob_target_.hit && screen_ == Screen::None && mob_target_.index >= 0 &&
+        static_cast<std::size_t>(mob_target_.index) < mobs_.size()) {
+        const Mob& looked_at = mobs_.mobs()[static_cast<std::size_t>(mob_target_.index)];
+        const MobStats stats = mob_stats(looked_at.kind);
+        gui_.text_centered(cx, cy + 16.0F,
+                           std::string(stats.name) + " " + format_stat(std::max(0.0F, looked_at.health)) + "/" + format_stat(stats.max_health),
+                           1.0F, 1.0F, 1.0F);
     }
     if (mining_progress_ > 0.0F) {
         gui_.rect(cx - 10.0F, cy + 9.0F, 20.0F, 2.0F, 0.15F, 0.15F, 0.15F, 0.8F);

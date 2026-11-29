@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 — Mobs and combat
+
+- `mobs.hpp`: pigs and zombies as pure logic (no OpenGL) with tests. Gravity 32 blocks/s^2, one-block jumps, floating in water, knockback, half a second of damage immunity (a stronger hit inside it applies the difference), ray test against mob boxes, cap of 40 mobs, despawn beyond 56 blocks.
+- AI: pigs wander; zombies within 20 blocks walk straight at you, jump when blocked and bite for 3 damage once a second (armor applies). No pathfinding yet. Creative and spectator are never bitten.
+- Spawning: every 3 s near the player (14-26 blocks away) on the topmost block of a column: pigs on grass (up to 6), zombies on any ground in survival / adventure (up to 5). Never in lakes or on trees. Zombies are removed on respawn.
+- Combat: left click within 3 blocks hits the mob under the crosshair (not through blocks). Damage = held item attack damage x (0.2 + 0.8 x charge^2), charge refills at the item's attack speed; x1.5 critical when falling. Costs 0.1 exhaustion; swords lose 1 durability per hit, other tools 2.
+- Loot: pigs drop 1-3 raw porkchops, zombies 0-2 rotten flesh (as item entities).
+- Drawing: pigs and zombies are built from coloured boxes, legs swing while walking, hurt mobs flash red; the HUD shows the name and health of the mob under the crosshair.
+- Item entities and mobs now bisect their last step so they touch the floor exactly.
+- New tests in `minecpp_gameplay_tests`: fall and rest, bite timing, no bite when the player cannot be hurt, hits / immunity / knockback / death, ray hits, cap and despawn, swimming, climbing a step.
+- Not compiled by the author; the first build is the first real test.
+
 ## 0.7.0 — Dropped items and crafting
 
 - Item entities (`item_entity.hpp`): broken blocks and thrown items (Q, Ctrl+Q) now lie in the world as small spinning cubes. Gravity and drag like the game, block collision, pickup radius about 1 block, pickup delay (0.5 s after a break, 2 s after a throw), equal stacks nearby merge, despawn after 5 minutes, at most 512 at once. Survival and adventure pick them up; creative and spectator do not.
