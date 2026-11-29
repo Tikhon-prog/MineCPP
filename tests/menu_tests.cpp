@@ -76,6 +76,31 @@ int main() {
         CHECK(palette_at(inv, 100, inv.palette[17].x + 1.0F, inv.palette[17].y + 1.0F) == 17);   // clamped to 18
     }
 
+    // Palette pages.
+    {
+        const InventoryLayout inv = layout_inventory(320.0F, 240.0F);
+        for (int i = 0; i < 4; ++i) {
+            const GuiRect& r = inv.armor[static_cast<std::size_t>(i)];
+            CHECK(armor_at(inv, r.x + 1.0F, r.y + 1.0F) == i);
+            CHECK(slot_at(inv, r.x + 1.0F, r.y + 1.0F) == -1);          // no overlap with the grid
+            CHECK(r.x > inv.panel.x + inv.panel.w);                       // right of the panel
+            CHECK(r.x + r.w <= 320.0F);                                   // still on a 320 wide screen
+            if (i > 0) CHECK(r.y > inv.armor[static_cast<std::size_t>(i - 1)].y + r.h);
+        }
+        CHECK(armor_at(inv, 0.0F, 0.0F) == -1);
+    }
+    {
+        CHECK(palette_page_count(0) == 1 && palette_page_count(18) == 1 && palette_page_count(19) == 2);
+        CHECK(palette_page_count(138) == 8 && palette_page_count(144) == 8 && palette_page_count(145) == 9);
+        const InventoryLayout inv = layout_inventory(320.0F, 240.0F);
+        CHECK(page_button_at(inv, inv.page_prev.x + 1.0F, inv.page_prev.y + 1.0F) == 0);
+        CHECK(page_button_at(inv, inv.page_next.x + 1.0F, inv.page_next.y + 1.0F) == 1);
+        CHECK(page_button_at(inv, 0.0F, 0.0F) == -1);
+        CHECK(inv.page_prev.x + inv.page_prev.w < inv.page_next.x);
+        CHECK(inv.page_next.x + inv.page_next.w <= inv.panel.x + inv.panel.w);
+        CHECK(inv.page_prev.y + inv.page_prev.h < inv.palette[0].y);      // buttons sit above the palette
+    }
+
     // Hotbar placement, 182x22 like the game's.
     {
         const HotbarLayout hb = layout_hotbar(427.0F, 240.0F);

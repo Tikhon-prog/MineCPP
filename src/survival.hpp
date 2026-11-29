@@ -34,6 +34,8 @@ struct Vitals {
     float health = kMaxHealth;
     float air = kMaxAirSeconds;
     float drown_timer = 0.0F;
+    float regen_remaining = 0.0F;   // seconds of Regeneration II left (golden apples)
+    float regen_timer = 0.0F;
 
     [[nodiscard]] bool dead() const { return health <= 0.0F; }
 
@@ -48,6 +50,21 @@ struct Vitals {
     void heal(float amount) { health = std::min(kMaxHealth, health + std::max(0.0F, amount)); }
 
     void reset() { *this = Vitals{}; }
+
+    void add_regeneration(float seconds) { regen_remaining = std::max(regen_remaining, seconds); }
+
+    // Regeneration II heals one point every 1.25 seconds.
+    void tick_regeneration(float dt) {
+        if (regen_remaining <= 0.0F || dead()) return;
+        const float step = std::min(dt, regen_remaining);
+        regen_remaining -= step;
+        regen_timer += step;
+        while (regen_timer >= 1.25F) {
+            regen_timer -= 1.25F;
+            heal(1.0F);
+        }
+        if (regen_remaining <= 0.0F) regen_timer = 0.0F;
+    }
 
     // Advances breathing by `dt` seconds. Air runs out under water; once it is
     // empty, one heart of damage every second. Returns the damage taken.
@@ -68,6 +85,60 @@ struct Vitals {
             taken += damage(kDrownDamage);
         }
         return taken;
+    }
+};
+
+inline constexpr float kMaxFood = 20.0F;   // 10 drumsticks
+
+// Hunger as in the game: actions add exhaustion; every 4 points of exhaustion
+// use up saturation first, then one food point. With 18+ food the player
+// heals one point every 4 seconds (at a cost of exhaustion); with 0 food one
+// point of damage every 4 seconds, but never below one point (Normal difficulty).
+struct Hunger {
+    float food = kMaxFood;
+    float saturation = 5.0F;
+    float exhaustion = 0.0F;
+    float heal_timer = 0.0F;
+    float starve_timer = 0.0F;
+
+    void add_exhaustion(float amount) { exhaustion += std::max(0.0F, amount); }
+
+    [[nodiscard]] bool can_eat(bool always_edible) const { return always_edible || food < kMaxFood; }
+
+    // `points` hunger points and `saturation_value` saturation of the food item.
+    void eat(int points, float saturation_value) {
+        food = std::min(kMaxFood, food + static_cast<float>(std::max(0, points)));
+        saturation = std::min(food, saturation + std::max(0.0F, saturation_value));
+    }
+
+    // Advances by `dt` seconds; heals or hurts `vitals`. Returns the damage dealt.
+    float tick(Vitals& vitals, float dt) {
+        while (exhaustion >= 4.0F) {
+            exhaustion -= 4.0F;
+            if (saturation > 0.0F) saturation = std::max(0.0F, saturation - 1.0F);
+            else food = std::max(0.0F, food - 1.0F);
+        }
+        float damage = 0.0F;
+        if (food >= 18.0F && vitals.health < kMaxHealth && !vitals.dead()) {
+            heal_timer += dt;
+            while (heal_timer >= 4.0F) {
+                heal_timer -= 4.0F;
+                vitals.heal(1.0F);
+                add_exhaustion(6.0F);
+            }
+        } else {
+            heal_timer = 0.0F;
+        }
+        if (food <= 0.0F && !vitals.dead()) {
+            starve_timer += dt;
+            while (starve_timer >= 4.0F) {
+                starve_timer -= 4.0F;
+                if (vitals.health > 1.0F) damage += vitals.damage(1.0F);
+            }
+        } else {
+            starve_timer = 0.0F;
+        }
+        return damage;
     }
 };
 

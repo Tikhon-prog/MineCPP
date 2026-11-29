@@ -3,6 +3,7 @@
 #include "block_inventory.hpp"
 #include "gamemode.hpp"
 #include "gui.hpp"
+#include "item_data.hpp"
 #include "math.hpp"
 #include "menu_layout.hpp"
 #include "pause_menu.hpp"
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -43,6 +45,10 @@ private:
 
     enum class Screen { None, Pause, Controls, Inventory };
     enum class Camera { FirstPerson, ThirdBack, ThirdFront };
+    struct PaletteEntry {
+        Block block = Block::Air;
+        int item = 0;
+    };
 
     static void mouse_callback(GLFWwindow* window, double x, double y);
     static void scroll_callback(GLFWwindow* window, double x, double y);
@@ -54,6 +60,7 @@ private:
     void handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item);
     void update_player(float delta_time, bool input);
     void update_vitals(float delta_time);
+    void update_eating(float delta_time, bool right_held);
     void update_target();
     void handle_block_interaction(float delta_time);
     void update_pause_menu();
@@ -83,7 +90,15 @@ private:
     void take_screenshot();
     void close_inventory();
     void click_inventory_slot(int slot, bool right_click);
+    void click_armor_slot(int index);
     void update_cursor();
+    void build_palette();
+    void give_survival_kit();
+    [[nodiscard]] const Sprite* item_sprite(int item_id);
+    void draw_slot(const BlockSlot& slot, const GuiRect& area, bool show_count);
+    void draw_tooltip(const std::vector<std::string>& lines);
+    [[nodiscard]] const ItemInfo* held_item() const;
+    [[nodiscard]] BlockSlot palette_stack(const PaletteEntry& entry) const;
     [[nodiscard]] bool key_pressed_once(int key);
     [[nodiscard]] bool collides(const Vec3& feet_position) const;
     [[nodiscard]] bool water_at(float x, float y, float z) const;
@@ -111,6 +126,9 @@ private:
     int selected_slot_ = 0;
     Vitals vitals_;
     FallTracker fall_;
+    Hunger hunger_;
+    float eating_progress_ = 0.0F;
+    Vec3 last_position_{};
     bool flying_ = false;
     bool sneaking_ = false;
     bool sprinting_ = false;
@@ -121,6 +139,9 @@ private:
     double last_w_press_ = -10.0;
     float damage_flash_ = 0.0F;
     BlockSlot carried_;
+    ArmorSet armor_;
+    std::vector<PaletteEntry> palette_;
+    int palette_page_ = 0;
 
     // Interaction.
     bool has_target_ = false;
@@ -164,6 +185,13 @@ private:
     Sprite heart_full_;
     Sprite heart_half_;
     Sprite air_sprite_;
+    Sprite armor_empty_;
+    Sprite armor_full_;
+    Sprite armor_half_;
+    Sprite food_empty_;
+    Sprite food_full_;
+    Sprite food_half_;
+    std::map<int, Sprite> item_sprites_;
 
     // Window.
     bool settings_dirty_ = false;

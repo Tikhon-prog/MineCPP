@@ -80,6 +80,9 @@ struct InventoryLayout {
     GuiRect panel;
     std::array<GuiRect, kInventorySlots> slots{};   // 0-8 hotbar, 9-35 main
     std::array<GuiRect, kPaletteSlots> palette{};
+    GuiRect page_prev;   // creative palette page buttons
+    GuiRect page_next;
+    std::array<GuiRect, 4> armor{};   // helmet, chestplate, leggings, boots (right of the panel)
 };
 
 inline InventoryLayout layout_inventory(float view_width, float view_height) {
@@ -100,7 +103,32 @@ inline InventoryLayout layout_inventory(float view_width, float view_height) {
         layout.palette[static_cast<std::size_t>(i)] =
             {px + 8.0F + static_cast<float>(i % 9) * kSlotPitch, py + 18.0F + static_cast<float>(i / 9) * kSlotPitch, kSlotSize, kSlotSize};
     }
+    layout.page_prev = {px + 112.0F, py + 4.0F, 11.0F, 11.0F};
+    layout.page_next = {px + 157.0F, py + 4.0F, 11.0F, 11.0F};
+    for (int i = 0; i < 4; ++i) {
+        layout.armor[static_cast<std::size_t>(i)] = {px + 176.0F + 8.0F, py + 18.0F + static_cast<float>(i) * kSlotPitch, kSlotSize, kSlotSize};
+    }
     return layout;
+}
+
+// Number of palette pages needed for `entries` entries.
+inline int palette_page_count(int entries) {
+    return std::max(1, (entries + kPaletteSlots - 1) / kPaletteSlots);
+}
+
+// -1 = none, 0 = previous page, 1 = next page.
+inline int page_button_at(const InventoryLayout& layout, float x, float y) {
+    if (layout.page_prev.contains(x, y)) return 0;
+    if (layout.page_next.contains(x, y)) return 1;
+    return -1;
+}
+
+// -1 = none, else 0..3.
+inline int armor_at(const InventoryLayout& layout, float x, float y) {
+    for (std::size_t i = 0; i < layout.armor.size(); ++i) {
+        if (layout.armor[i].contains(x, y)) return static_cast<int>(i);
+    }
+    return -1;
 }
 
 inline int slot_at(const InventoryLayout& layout, float x, float y) {

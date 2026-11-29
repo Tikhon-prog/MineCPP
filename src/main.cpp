@@ -31,7 +31,7 @@ struct Options {
 
 void print_help() {
     std::cout <<
-        "MineCPP 0.5.0 — native C++ voxel sandbox\n\n"
+        "MineCPP 0.6.0 — native C++ voxel sandbox\n\n"
         "Usage: minecpp [options]\n\n"
         "Textures come from your own Minecraft client jar. By default the newest\n"
         "version in your Minecraft folder (~/.minecraft/versions) is imported once\n"

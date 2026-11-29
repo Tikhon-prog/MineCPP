@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 — Items, tools, food, armor
+
+- Item table `item_data.hpp` (~170 items: all tools and swords of six tiers, hoes, shears, 6 armor sets x 4 pieces + turtle shell, about 40 foods, about 40 materials and misc items). Numbers are the vanilla ones written from memory (durability, mining speed, attack damage and speed, armor points, toughness, hunger and saturation); they are NOT read from the jar. Textures come from your own jar (`textures/item/<key>.png`), flat fallback when missing.
+- Inventory holds items: stack limits from the table (tools and armor do not stack, ender pearls 16, ...), durability bar, tooltips with the real stats (`Attack damage: 7  speed 1.6`, `Durability: 1500/1561`, `Food: 8  saturation 12.8`, `Armor: 8  toughness 2`). Creative palette is paged (all blocks and all items, `<` `>`, wheel, PageUp/PageDown).
+- Tools matter in survival: break time = hardness x 1.5 / tool speed (x5 when the wrong tool, stone drops only with a pickaxe), tools wear out (swords 2 per block) and break. Survival starts with wooden tools and bread.
+- Hunger (`survival.hpp`): exhaustion from sprinting, swimming, jumping and mining uses saturation, then food; heal 1 HP per 4 s at 18+ food; starvation damage down to 1 HP. Hold right click on food to eat (1.6 s, dried kelp 0.8 s); golden apples give Regeneration II. Food bar on the HUD (jar sprites `food_*`, flat fallback).
+- Armor: four armor slots right of the inventory panel (click to equip, or right click armor in the hotbar); armor bar on the HUD (jar sprites `armor_*`); vanilla formula `damage_after_armor` with `ArmorSet::reduce`. Fall damage, drowning and starvation ignore armor like in the game, so for now armor has no visible effect other than the bar (there are no mobs yet).
+- Only these item abilities are implemented: mining speed/tier, durability, food, regeneration, armor numbers. NOT implemented: crafting, item entities (broken blocks go straight to the inventory, dropped items vanish), enchantments, potions, bows, shields, weapons hitting anything (no mobs), tools changing blocks (hoe, shovel paths, axe stripping), buckets, ender pearls, elytra, bone meal and the rest of the special abilities (the tooltip only describes them).
+- New tests in `minecpp_gameplay_tests` (item table, inventory with items, hunger, regeneration, armor) and `minecpp_menu_tests` (palette pages, armor slots layout).
+- Not compiled by the author; the first build is the first real test.
+
 ## 0.5.0 — Game modes, water, controls, hotbar
 
 - Four game modes (survival, creative, adventure, spectator) with their own rules (`gamemode.hpp`): survival has health, fall damage and drowning (`survival.hpp`), timed block breaking and a block inventory; creative has flying, instant breaking and free blocks; adventure cannot change blocks; spectator flies through blocks. Choose with `--gamemode`, the `game_mode` setting, F4 or the Esc menu.

@@ -1,6 +1,6 @@
 # MineCPP
 
-**MineCPP 0.5.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
+**MineCPP 0.6.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
 
 MineCPP is an independent C++ project. Its first launcher milestone imports an existing Minecraft Java client JAR from disk, safely extracts its ZIP entries, preserves nearby version metadata, and writes a local integrity manifest. It never downloads Minecraft or contacts an account service.
 
@@ -21,7 +21,15 @@ Keys: W A S D, Space (jump / swim up / fly up; twice = fly in creative), Shift (
 
 Water fills hollows up to sea level, is not solid, blends over the world and lets you swim with Space. It does not flow yet. The hotbar has 9 slots with counts; if your jar has the 1.20.2+ HUD sprites (`textures/gui/sprites/hud`) they are used for the hotbar, hearts and air bubbles, otherwise a flat HUD is drawn. Text uses a built-in 3×5 pixel font.
 
-Not there yet: item entities (dropped items just vanish), crafting, tools and food (so no hunger), mobs, chat, a saved inventory. See the item table work in the roadmap.
+## Items, tools, food and armor (0.6.0)
+
+`item_data.hpp` holds about 170 items with the vanilla numbers (written from memory, not read from the jar): tool tiers wood to netherite, swords, axes, armor sets, foods, materials. Hover an item in the inventory (E) for its stats. In creative the palette has every block and item on pages (`<` `>`, wheel). In survival you start with wooden tools and bread:
+
+- Tools set the mining speed; stone drops only with a pickaxe; tools wear out and break.
+- Hunger: sprinting, swimming, jumping and mining use food; hold right click on food to eat; golden apples regenerate health; 0 food slowly hurts down to 1 HP.
+- Armor: four slots right of the inventory (click, or right click armor in the hotbar) and an armor bar. It follows the vanilla damage formula, but nothing in the game hurts you through armor yet (no mobs).
+
+Not implemented: crafting, item entities (dropped items vanish), mobs and combat, enchantments, potions, bows, shields, buckets and the other special abilities (tooltips only describe them), chat, a saved inventory.
 
 ## Launching the real game (0.4.0)
 

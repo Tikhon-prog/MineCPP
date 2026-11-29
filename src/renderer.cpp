@@ -48,12 +48,33 @@ constexpr float kEyeHeight = 1.62F;
 constexpr float kSneakEyeHeight = 1.27F;
 constexpr float kReach = 5.0F;
 constexpr float kPi = 3.14159265358979323846F;
-constexpr const char* kVersion = "0.5.0";
+constexpr const char* kVersion = "0.6.0";
 
-// Blocks offered by the creative inventory.
-constexpr std::array<Block, 8> kPalette{
+// Blocks offered first by the creative inventory (items follow).
+constexpr std::array<Block, 8> kBlockPalette{
     Block::Grass, Block::Dirt, Block::Stone, Block::Sand, Block::Wood, Block::Leaves, Block::Bedrock, Block::Water
 };
+
+std::string slot_name(const BlockSlot& slot) {
+    if (slot.is_item()) {
+        const ItemInfo* info = slot.info();
+        return info != nullptr ? info->name : std::string("Item");
+    }
+    return std::string(block_name(slot.block));
+}
+
+const char* tool_name(ToolKind kind) {
+    switch (kind) {
+        case ToolKind::Sword: return "Sword";
+        case ToolKind::Pickaxe: return "Pickaxe";
+        case ToolKind::Axe: return "Axe";
+        case ToolKind::Shovel: return "Shovel";
+        case ToolKind::Hoe: return "Hoe";
+        case ToolKind::Shears: return "Shears";
+        case ToolKind::None: break;
+    }
+    return "";
+}
 
 float radians(float degrees) { return degrees * (kPi / 180.0F); }
 
@@ -113,6 +134,7 @@ Game::Game(std::filesystem::path world_path, std::uint32_t seed, bool seed_expli
     windowed_width_ = settings_.window_width;
     windowed_height_ = settings_.window_height;
     if (!parse_game_mode(settings_.game_mode, mode_)) mode_ = GameMode::Creative;
+    build_palette();
     world_.load(world_path_, seed_explicit);
 }
 
@@ -123,6 +145,7 @@ Game::~Game() {
     Gui::free_sprite(heart_full_);
     Gui::free_sprite(heart_half_);
     Gui::free_sprite(air_sprite_);
+    for (auto& entry : item_sprites_) Gui::free_sprite(entry.second);
     if (atlas_texture_ != 0) {
         glDeleteTextures(1, &atlas_texture_);
     }
@@ -180,15 +203,50 @@ void Game::apply_game_mode(GameMode mode, bool announce) {
     mining_active_ = false;
     mining_progress_ = 0.0F;
     if (mode_ == GameMode::Creative) fill_creative_hotbar();
+    if (mode_ == GameMode::Survival) give_survival_kit();
     if (announce) show_notice("Game mode: " + std::string(game_mode_title(mode_)));
 }
 
-void Game::fill_creative_hotbar() {
-    for (int i = 0; i < BlockInventory::kHotbarSlots; ++i) {
-        if (!inventory_.at(i).empty()) return;   // keep whatever the player already has
+void Game::build_palette() {
+    palette_.clear();
+    for (const Block block : kBlockPalette) palette_.push_back({block, 0});
+    for (const ItemInfo& item : all_items()) palette_.push_back({Block::Air, item.id});
+}
+
+BlockSlot Game::palette_stack(const PaletteEntry& entry) const {
+    if (entry.item != 0) {
+        const ItemInfo* info = find_item(entry.item);
+        return make_item_slot(entry.item, info != nullptr ? info->max_stack : 1);
     }
-    for (int i = 0; i < 6; ++i) inventory_.set(i, kPalette[static_cast<std::size_t>(i)], 64);
+    BlockSlot stack;
+    stack.block = entry.block;
+    stack.count = 64;
+    return stack;
+}
+
+static bool hotbar_is_empty(const BlockInventory& inventory) {
+    for (int i = 0; i < BlockInventory::kHotbarSlots; ++i) {
+        if (!inventory.at(i).empty()) return false;
+    }
+    return true;
+}
+
+void Game::fill_creative_hotbar() {
+    if (!hotbar_is_empty(inventory_)) return;   // keep whatever the player already has
+    for (int i = 0; i < 6; ++i) inventory_.set(i, kBlockPalette[static_cast<std::size_t>(i)], 64);
     inventory_.set(6, Block::Water, 64);
+    inventory_.set_slot(7, make_item_slot(find_item_by_key("diamond_pickaxe")->id, 1));
+    inventory_.set_slot(8, make_item_slot(find_item_by_key("diamond_sword")->id, 1));
+}
+
+// Survival has no crafting yet, so it starts with wooden tools (stone drops
+// nothing without a pickaxe) instead of an empty hotbar.
+void Game::give_survival_kit() {
+    if (!hotbar_is_empty(inventory_)) return;
+    for (const char* key : {"wooden_pickaxe", "wooden_axe", "wooden_shovel", "wooden_sword"}) {
+        (void)inventory_.add_item(find_item_by_key(key)->id, 1);
+    }
+    (void)inventory_.add_item(find_item_by_key("bread")->id, 8);
 }
 
 void Game::handle_hotkeys() {
@@ -268,9 +326,17 @@ void Game::load_hud_sprites() {
     heart_full_ = Gui::load_sprite(hud / "heart" / "full.png");
     heart_half_ = Gui::load_sprite(hud / "heart" / "half.png");
     air_sprite_ = Gui::load_sprite(hud / "air.png");
+    armor_empty_ = Gui::load_sprite(hud / "armor_empty.png");
+    armor_full_ = Gui::load_sprite(hud / "armor_full.png");
+    armor_half_ = Gui::load_sprite(hud / "armor_half.png");
+    food_empty_ = Gui::load_sprite(hud / "food_empty.png");
+    food_full_ = Gui::load_sprite(hud / "food_full.png");
+    food_half_ = Gui::load_sprite(hud / "food_half.png");
     const int loaded = (hotbar_sprite_.ok() ? 1 : 0) + (selection_sprite_.ok() ? 1 : 0) + (heart_container_.ok() ? 1 : 0) +
-                       (heart_full_.ok() ? 1 : 0) + (heart_half_.ok() ? 1 : 0) + (air_sprite_.ok() ? 1 : 0);
-    std::cout << "HUD sprites from the jar: " << loaded << "/6" << (loaded == 0 ? " (drawing flat HUD)" : "") << '\n';
+                       (heart_full_.ok() ? 1 : 0) + (heart_half_.ok() ? 1 : 0) + (air_sprite_.ok() ? 1 : 0) +
+                       (food_empty_.ok() ? 1 : 0) + (food_full_.ok() ? 1 : 0) + (food_half_.ok() ? 1 : 0) +
+                       (armor_empty_.ok() ? 1 : 0) + (armor_full_.ok() ? 1 : 0) + (armor_half_.ok() ? 1 : 0);
+    std::cout << "HUD sprites from the jar: " << loaded << "/12" << (loaded == 0 ? " (drawing flat HUD)" : "") << '\n';
 }
 
 void Game::choose_spawn() {
@@ -305,6 +371,9 @@ void Game::respawn() {
     player_.vertical_velocity = 0.0F;
     player_.grounded = false;
     vitals_.reset();
+    hunger_ = Hunger{};
+    eating_progress_ = 0.0F;
+    last_position_ = player_.position;
     fall_ = FallTracker{};
     flying_ = mode_ == GameMode::Spectator;
 }
@@ -581,6 +650,7 @@ void Game::update_player(float delta_time, bool input) {
         if (space && player_.grounded) {
             player_.vertical_velocity = 9.0F;   // peak a little over one block
             player_.grounded = false;
+            if (rules.uses_health) hunger_.add_exhaustion(sprinting_ ? 0.2F : 0.05F);
         }
         player_.vertical_velocity = std::max(-55.0F, player_.vertical_velocity - 32.0F * delta_time);
         const bool blocked = move_axis(1, player_.vertical_velocity * delta_time, false, false);
@@ -607,13 +677,25 @@ void Game::update_vitals(float delta_time) {
     const bool in_water = body_in_water();
     const float landed_from = fall_.update(player_.position.y, player_.grounded, in_water, flying_ || rules.no_clip);
     if (!rules.uses_health || rules.invulnerable) {
+        last_position_ = player_.position;
         vitals_.air = kMaxAirSeconds;
         damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
         return;
     }
+    // Walking costs nothing; sprinting and swimming use up food.
+    const float dx = player_.position.x - last_position_.x;
+    const float dz = player_.position.z - last_position_.z;
+    const float moved = std::sqrt(dx * dx + dz * dz);
+    last_position_ = player_.position;
+    if (moved < 2.0F) {                         // ignore teleports
+        if (in_water) hunger_.add_exhaustion(moved * 0.01F);
+        else if (sprinting_ && player_.grounded) hunger_.add_exhaustion(moved * 0.1F);
+    }
     float taken = 0.0F;
     if (landed_from > 0.0F) taken += vitals_.damage(fall_damage(landed_from));
     taken += vitals_.tick_air(head_in_water(), delta_time);
+    taken += hunger_.tick(vitals_, delta_time);
+    vitals_.tick_regeneration(delta_time);
     if (taken > 0.0F) damage_flash_ = 0.6F;
     damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
     if (vitals_.dead()) {
@@ -650,11 +732,43 @@ void Game::update_target() {
     has_target_ = (rules.can_break || rules.can_place) && screen_ == Screen::None && raycast(target_, target_previous_);
 }
 
+const ItemInfo* Game::held_item() const {
+    const BlockSlot& slot = inventory_.at(selected_slot_);
+    return slot.empty() ? nullptr : slot.info();
+}
+
 void Game::break_block(BlockPos position) {
     const GameModeRules rules = rules_for(mode_);
     const Block block = world_.get_block(position.x, position.y, position.z);
+    const ItemInfo* tool = held_item();
     if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
-    if (!rules.infinite_blocks && inventory_.add(block, 1) > 0) show_notice("Inventory full");
+    if (rules.infinite_blocks) return;
+    hunger_.add_exhaustion(0.005F);
+    if (drops_block(block, tool) && inventory_.add(block, 1) > 0) show_notice("Inventory full");
+    if (tool != nullptr && tool->durability > 0) {
+        const std::string name = tool->name;
+        // Swords wear twice as fast on blocks, like the game.
+        if (inventory_.wear(selected_slot_, tool->tool == ToolKind::Sword ? 2 : 1)) show_notice("Your " + name + " broke");
+    }
+}
+
+// Holding right click on food eats it after 1.6 seconds (dried kelp 0.8).
+void Game::update_eating(float delta_time, bool right_held) {
+    const GameModeRules rules = rules_for(mode_);
+    const ItemInfo* item = held_item();
+    const bool edible = rules.uses_health && !rules.invulnerable && item != nullptr && item->category == ItemCategory::Food &&
+                        hunger_.can_eat(item->always_edible);
+    if (!right_held || !edible) {
+        eating_progress_ = 0.0F;
+        return;
+    }
+    eating_progress_ += delta_time;
+    if (eating_progress_ < eating_seconds(*item)) return;
+    eating_progress_ = 0.0F;
+    hunger_.eat(item->food, item->saturation);
+    const float regeneration = food_regeneration_seconds(*item);
+    if (regeneration > 0.0F) vitals_.add_regeneration(regeneration);
+    (void)inventory_.take_one(selected_slot_);
 }
 
 void Game::handle_block_interaction(float delta_time) {
@@ -680,7 +794,7 @@ void Game::handle_block_interaction(float delta_time) {
                 last_break_time_ = now;
             }
         } else {
-            mining_progress_ += delta_time / std::max(0.05F, break_seconds(target_block));
+            mining_progress_ += delta_time / std::max(0.05F, break_time_with(target_block, held_item()));
             if (mining_progress_ >= 1.0F) {
                 break_block(target_);
                 mining_active_ = false;
@@ -692,10 +806,25 @@ void Game::handle_block_interaction(float delta_time) {
         mining_progress_ = 0.0F;
     }
 
+    update_eating(delta_time, right);
+
+    // Right click with armor in hand puts it on (swapping what is worn).
+    if (right && !previous_right_ && rules.uses_health && ArmorSet::slot_for(inventory_.at(selected_slot_)) >= 0) {
+        BlockSlot piece = inventory_.at(selected_slot_);
+        piece.count = 1;
+        (void)inventory_.take_one(selected_slot_);
+        const BlockSlot old = armor_.equip(piece);
+        if (!old.empty()) {
+            if (inventory_.at(selected_slot_).empty()) inventory_.set_slot(selected_slot_, old);
+            else if (inventory_.add_slot(old) > 0) show_notice("Inventory full");
+        }
+    }
+
     // Placing the block in the selected slot.
     if (right && !previous_right_ && has_target_ && rules.can_place) {
         const BlockSlot& slot = inventory_.at(selected_slot_);
-        if (!slot.empty() && !is_solid(world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z)) &&
+        if (!slot.empty() && !slot.is_item() &&
+            !is_solid(world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z)) &&
             !block_overlaps_player(target_previous_)) {
             if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, slot.block) &&
                 !rules.infinite_blocks) {
@@ -742,6 +871,8 @@ void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item
     const bool f3 = key_pressed_once(GLFW_KEY_F3);
     const bool f4 = key_pressed_once(GLFW_KEY_F4);
     const bool f5 = key_pressed_once(GLFW_KEY_F5);
+    const bool page_up = key_pressed_once(GLFW_KEY_PAGE_UP);
+    const bool page_down = key_pressed_once(GLFW_KEY_PAGE_DOWN);
     std::array<bool, 9> number_pressed{};
     for (int i = 0; i < 9; ++i) number_pressed[static_cast<std::size_t>(i)] = key_pressed_once(GLFW_KEY_1 + i);
 
@@ -783,6 +914,12 @@ void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item
             item_name_until_ = now + 1.5;
         }
     }
+    if (screen_ == Screen::Inventory && mode_ == GameMode::Creative) {
+        int turn = 0;
+        if (scroll_accum_ > 0.0 || page_up) turn = -1;
+        else if (scroll_accum_ < 0.0 || page_down) turn = 1;
+        if (turn != 0) palette_page_ = step_selection(palette_page_, turn, palette_page_count(static_cast<int>(palette_.size())));
+    }
     scroll_accum_ = 0.0;
 
     if (drop_item && screen_ == Screen::None && !rules.infinite_blocks && mode_ != GameMode::Spectator) {
@@ -790,7 +927,7 @@ void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item
         const BlockSlot dropped = inventory_.drop(selected_slot_, whole);
         if (!dropped.empty()) {
             // There are no item entities yet, so a dropped item is simply gone.
-            show_notice("Dropped " + std::to_string(dropped.count) + " x " + std::string(block_name(dropped.block)));
+            show_notice("Dropped " + std::to_string(dropped.count) + " x " + slot_name(dropped));
         }
     }
 }
@@ -805,16 +942,18 @@ void Game::close_inventory() {
 void Game::click_inventory_slot(int slot, bool right_click) {
     const BlockSlot current = inventory_.at(slot);
     auto swap_with_carried = [&]() {
-        inventory_.set(slot, carried_.block, carried_.count);
+        inventory_.set_slot(slot, carried_);
         carried_ = current;
     };
     if (!right_click) {
         if (carried_.empty()) {
             carried_ = current;
             inventory_.set(slot, Block::Air, 0);
-        } else if (!current.empty() && current.block == carried_.block) {
-            const int moved = std::min(carried_.count, BlockInventory::kMaxStack - current.count);
-            inventory_.set(slot, current.block, current.count + moved);
+        } else if (!current.empty() && current.same_kind(carried_) && current.damage == carried_.damage) {
+            const int moved = std::min(carried_.count, current.stack_limit() - current.count);
+            BlockSlot merged = current;
+            merged.count += moved;
+            inventory_.set_slot(slot, merged);
             carried_.count -= moved;
             if (carried_.count <= 0) carried_ = BlockSlot{};
         } else {
@@ -825,14 +964,36 @@ void Game::click_inventory_slot(int slot, bool right_click) {
     if (carried_.empty()) {
         if (current.empty()) return;
         const int taken = (current.count + 1) / 2;            // right click takes half
-        carried_ = BlockSlot{current.block, taken};
-        inventory_.set(slot, current.block, current.count - taken);
-    } else if (current.empty() || current.block == carried_.block) {
-        if (!current.empty() && current.count >= BlockInventory::kMaxStack) return;
-        inventory_.set(slot, carried_.block, (current.empty() ? 0 : current.count) + 1);   // right click puts one
+        carried_ = current;
+        carried_.count = taken;
+        BlockSlot left = current;
+        left.count = current.count - taken;
+        inventory_.set_slot(slot, left);
+    } else if (current.empty() || (current.same_kind(carried_) && current.damage == carried_.damage)) {
+        if (!current.empty() && current.count >= current.stack_limit()) return;
+        BlockSlot placed = carried_;                           // right click puts one
+        placed.count = (current.empty() ? 0 : current.count) + 1;
+        inventory_.set_slot(slot, placed);
         if (--carried_.count <= 0) carried_ = BlockSlot{};
     } else {
         swap_with_carried();
+    }
+}
+
+// Clicking an armor slot: take the piece off, or swap in the carried piece.
+void Game::click_armor_slot(int index) {
+    if (carried_.empty()) {
+        carried_ = armor_.take(index);
+        return;
+    }
+    if (ArmorSet::slot_for(carried_) != index) return;   // only the right piece fits
+    BlockSlot piece = carried_;
+    piece.count = 1;
+    const BlockSlot old = armor_.equip(piece);
+    if (--carried_.count <= 0) carried_ = BlockSlot{};
+    if (!old.empty()) {
+        if (carried_.empty()) carried_ = old;
+        else if (inventory_.add_slot(old) > 0) show_notice("Inventory full");
     }
 }
 
@@ -846,14 +1007,24 @@ void Game::update_inventory_screen() {
     previous_middle_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
     if (!left_click && !right_click) return;
 
+    const bool creative = mode_ == GameMode::Creative;
+    const int pages = palette_page_count(static_cast<int>(palette_.size()));
     const InventoryLayout layout = layout_inventory(gui_.width(), gui_.height());
-    const int palette = mode_ == GameMode::Creative
-        ? palette_at(layout, static_cast<int>(kPalette.size()), cursor_x_, cursor_y_) : -1;
+    const int first_entry = palette_page_ * kPaletteSlots;
+    const int on_page = std::clamp(static_cast<int>(palette_.size()) - first_entry, 0, kPaletteSlots);
+    const int palette = creative ? palette_at(layout, on_page, cursor_x_, cursor_y_) : -1;
     const int slot = slot_at(layout, cursor_x_, cursor_y_);
-    if (palette >= 0) {
+    const int armor_slot = armor_at(layout, cursor_x_, cursor_y_);
+    const int page_button = creative ? page_button_at(layout, cursor_x_, cursor_y_) : -1;
+    if (armor_slot >= 0) {
+        if (left_click) click_armor_slot(armor_slot);
+    } else if (page_button >= 0) {
+        if (left_click) palette_page_ = step_selection(palette_page_, page_button == 0 ? -1 : 1, pages);
+    } else if (palette >= 0) {
         if (left_click) {
-            const Block block = kPalette[static_cast<std::size_t>(palette)];
-            carried_ = (!carried_.empty() && carried_.block == block) ? BlockSlot{} : BlockSlot{block, 64};
+            const BlockSlot picked = palette_stack(palette_[static_cast<std::size_t>(first_entry + palette)]);
+            // Clicking the same entry again puts it back.
+            carried_ = (!carried_.empty() && carried_.same_kind(picked)) ? BlockSlot{} : picked;
         }
     } else if (slot >= 0) {
         click_inventory_slot(slot, right_click);
@@ -1154,13 +1325,7 @@ void Game::draw_hud() {
         }
         for (int i = 0; i < BlockInventory::kHotbarSlots; ++i) {
             const GuiRect& area = hotbar.slots[static_cast<std::size_t>(i)];
-            const BlockSlot& slot = inventory_.at(i);
-            if (slot.empty()) continue;
-            gui_.block_icon(slot.block, area);
-            if (!rules.infinite_blocks && slot.count > 1) {
-                const std::string count = std::to_string(slot.count);
-                gui_.text(area.x + area.w - static_cast<float>(text_width(count)) + 1.0F, area.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
-            }
+            draw_slot(inventory_.at(i), area, !rules.infinite_blocks || inventory_.at(i).is_item());
         }
         const GuiRect selected = {hotbar.bar.x - 1.0F + static_cast<float>(selected_slot_) * 20.0F, hotbar.bar.y - 1.0F, 24.0F, 24.0F};
         if (selection_sprite_.ok()) gui_.sprite(selection_sprite_, selected);
@@ -1169,7 +1334,7 @@ void Game::draw_hud() {
         const BlockSlot& held = inventory_.at(selected_slot_);
         if (now < item_name_until_ && !held.empty()) {
             const float name_y = hotbar.bar.y - (rules.uses_health ? 32.0F : 20.0F);
-            gui_.text_centered(cx, name_y, std::string(block_name(held.block)), 1.0F, 1.0F, 1.0F);
+            gui_.text_centered(cx, name_y, slot_name(held), 1.0F, 1.0F, 1.0F);
         }
     }
 
@@ -1189,6 +1354,40 @@ void Game::draw_hud() {
                 if (remaining >= 2.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 7.0F, 7.0F, 0.88F, 0.1F, 0.1F);
                 else if (remaining >= 1.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 3.5F, 7.0F, 0.88F, 0.1F, 0.1F);
             }
+        }
+        if (armor_.points() > 0) {
+            for (int i = 0; i < 10; ++i) {
+                const float x = hotbar.bar.x + static_cast<float>(i) * 8.0F;
+                const float remaining = static_cast<float>(armor_.points()) - static_cast<float>(i) * 2.0F;
+                const GuiRect icon{x, row_y - 10.0F, 9.0F, 9.0F};
+                if (armor_empty_.ok()) {
+                    gui_.sprite(armor_empty_, icon);
+                    if (remaining >= 2.0F) gui_.sprite(armor_full_, icon);
+                    else if (remaining >= 1.0F) gui_.sprite(armor_half_, icon);
+                } else {
+                    gui_.rect(icon, 0.1F, 0.1F, 0.12F, 0.9F);
+                    if (remaining >= 2.0F) gui_.rect(x + 1.0F, row_y - 9.0F, 7.0F, 7.0F, 0.65F, 0.7F, 0.75F);
+                    else if (remaining >= 1.0F) gui_.rect(x + 1.0F, row_y - 9.0F, 3.5F, 7.0F, 0.65F, 0.7F, 0.75F);
+                }
+            }
+        }
+        for (int i = 0; i < 10; ++i) {
+            const float x = hotbar.bar.x + hotbar.bar.w - 9.0F - static_cast<float>(i) * 8.0F;
+            const float remaining = hunger_.food - static_cast<float>(i) * 2.0F;
+            const GuiRect shank{x, row_y, 9.0F, 9.0F};
+            if (food_empty_.ok()) {
+                gui_.sprite(food_empty_, shank);
+                if (remaining >= 2.0F) gui_.sprite(food_full_, shank);
+                else if (remaining >= 1.0F) gui_.sprite(food_half_, shank);
+            } else {
+                gui_.rect(shank, 0.2F, 0.1F, 0.0F, 0.9F);
+                if (remaining >= 2.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 7.0F, 7.0F, 0.75F, 0.45F, 0.15F);
+                else if (remaining >= 1.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 3.5F, 7.0F, 0.75F, 0.45F, 0.15F);
+            }
+        }
+        if (eating_progress_ > 0.0F) {
+            gui_.rect(cx - 10.0F, cy + 14.0F, 20.0F, 2.0F, 0.15F, 0.15F, 0.15F, 0.8F);
+            gui_.rect(cx - 10.0F, cy + 14.0F, 20.0F * std::min(1.0F, eating_progress_ / 1.6F), 2.0F, 0.75F, 0.45F, 0.15F, 1.0F);
         }
         if (head_in_water() || vitals_.air < kMaxAirSeconds) {
             const int bubbles = static_cast<int>(std::ceil(std::max(0.0F, vitals_.air) / kMaxAirSeconds * 10.0F));
@@ -1219,7 +1418,8 @@ void Game::draw_debug_text() {
     lines.push_back("Game mode: " + std::string(game_mode_title(mode_)) + (flying_ ? ", flying" : "") +
                     (sprinting_ ? ", sprinting" : "") + (sneaking_ ? ", sneaking" : "") + (body_in_water() ? ", in water" : ""));
     if (rules_for(mode_).uses_health) {
-        lines.push_back("Health: " + format_fixed(vitals_.health, 1) + "  Air: " + format_fixed(vitals_.air, 1) + " s");
+        lines.push_back("Health: " + format_fixed(vitals_.health, 1) + "  Air: " + format_fixed(vitals_.air, 1) + " s  Food: " +
+                        format_fixed(hunger_.food, 0) + "  Sat: " + format_fixed(hunger_.saturation, 1));
     }
     if (has_target_) {
         lines.push_back("Looking at: " + std::string(block_name(world_.get_block(target_.x, target_.y, target_.z))) + " " +
@@ -1262,6 +1462,74 @@ void Game::draw_controls() {
     gui_.text_centered(centre, view_height - 8.0F, "ESC OR CLICK: BACK", 0.7F, 0.7F, 0.7F);
 }
 
+const Sprite* Game::item_sprite(int item_id) {
+    const auto found = item_sprites_.find(item_id);
+    if (found != item_sprites_.end()) return found->second.ok() ? &found->second : nullptr;
+    Sprite sprite;
+    const ItemInfo* info = find_item(item_id);
+    if (info != nullptr && textured_ && !texture_dir_.empty()) {
+        sprite = Gui::load_sprite(texture_dir_.parent_path() / "item" / (info->key + ".png"));
+    }
+    const auto inserted = item_sprites_.emplace(item_id, sprite);
+    return inserted.first->second.ok() ? &inserted.first->second : nullptr;
+}
+
+// A block icon or item sprite, the wear bar and the stack count.
+void Game::draw_slot(const BlockSlot& slot, const GuiRect& area, bool show_count) {
+    if (slot.empty()) return;
+    const ItemInfo* info = slot.info();
+    if (!slot.is_item()) {
+        gui_.block_icon(slot.block, area);
+    } else if (const Sprite* sprite = item_sprite(slot.item)) {
+        gui_.sprite(*sprite, area);
+    } else {
+        // No texture in the jar for this item: a coloured tile with its initial.
+        float r = 0.55F, g = 0.55F, b = 0.6F;
+        if (info != nullptr) {
+            switch (info->category) {
+                case ItemCategory::Tool: r = 0.45F; g = 0.55F; b = 0.75F; break;
+                case ItemCategory::Weapon: r = 0.75F; g = 0.40F; b = 0.40F; break;
+                case ItemCategory::Armor: r = 0.60F; g = 0.45F; b = 0.75F; break;
+                case ItemCategory::Food: r = 0.85F; g = 0.60F; b = 0.25F; break;
+                case ItemCategory::Misc: break;
+            }
+        }
+        gui_.rect(area.x + 2.0F, area.y + 2.0F, area.w - 4.0F, area.h - 4.0F, r, g, b);
+        const std::string initial = info != nullptr && !info->name.empty() ? info->name.substr(0, 1) : std::string("?");
+        gui_.text_centered(area.x + area.w * 0.5F, area.y + 5.0F, initial, 1.0F, 1.0F, 1.0F);
+    }
+    if (info != nullptr && info->durability > 0 && slot.damage > 0) {
+        const float fraction = std::clamp(1.0F - static_cast<float>(slot.damage) / static_cast<float>(info->durability), 0.0F, 1.0F);
+        gui_.rect(area.x + 2.0F, area.y + 13.0F, 13.0F, 2.0F, 0.0F, 0.0F, 0.0F);
+        gui_.rect(area.x + 2.0F, area.y + 13.0F, 13.0F * fraction, 1.0F, 1.0F - fraction, fraction, 0.1F);
+    }
+    if (show_count && slot.count > 1) {
+        const std::string count = std::to_string(slot.count);
+        gui_.text(area.x + area.w - static_cast<float>(text_width(count)) + 1.0F, area.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+    }
+}
+
+void Game::draw_tooltip(const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    int widest = 0;
+    for (const std::string& line : lines) widest = std::max(widest, text_width(line));
+    const float w = static_cast<float>(widest) + 8.0F;
+    const float h = static_cast<float>(lines.size()) * 8.0F + 3.0F;
+    float x = cursor_x_ + 8.0F;
+    float y = cursor_y_ - 14.0F;
+    if (x + w > gui_.width()) x = std::max(0.0F, cursor_x_ - w - 4.0F);
+    if (y + h > gui_.height()) y = gui_.height() - h;
+    if (y < 0.0F) y = 0.0F;
+    gui_.rect(x - 1.0F, y - 1.0F, w + 2.0F, h + 2.0F, 0.25F, 0.05F, 0.45F, 0.95F);
+    gui_.rect(x, y, w, h, 0.06F, 0.0F, 0.10F, 0.95F);
+    float line_y = y + 3.0F;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i == 0) gui_.text(x + 4.0F, line_y, lines[i], 1.0F, 1.0F, 1.0F);
+        else gui_.text(x + 4.0F, line_y, lines[i], 0.67F, 0.67F, 0.67F);
+        line_y += 8.0F;
+    }
+}
+
 void Game::draw_inventory() {
     const float view_width = gui_.width();
     const float view_height = gui_.height();
@@ -1270,12 +1538,16 @@ void Game::draw_inventory() {
     const InventoryLayout layout = layout_inventory(view_width, view_height);
     gui_.rect(layout.panel.x - 1.0F, layout.panel.y - 1.0F, layout.panel.w + 2.0F, layout.panel.h + 2.0F, 0.08F, 0.08F, 0.08F);
     gui_.rect(layout.panel, 0.77F, 0.77F, 0.77F);
-    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 6.0F, creative ? "CREATIVE BLOCKS" : "INVENTORY", 0.25F, 0.25F, 0.25F, 1.0F, false);
+    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 6.0F, creative ? "CREATIVE" : "INVENTORY", 0.25F, 0.25F, 0.25F, 1.0F, false);
     gui_.text(layout.panel.x + 8.0F, layout.panel.y + 74.0F, "BACKPACK", 0.25F, 0.25F, 0.25F, 1.0F, false);
     gui_.text(layout.panel.x + 8.0F, layout.panel.y + 132.0F, "HOTBAR", 0.25F, 0.25F, 0.25F, 1.0F, false);
 
     const int hover_slot = slot_at(layout, cursor_x_, cursor_y_);
-    const int hover_palette = creative ? palette_at(layout, static_cast<int>(kPalette.size()), cursor_x_, cursor_y_) : -1;
+    const int hover_armor = armor_at(layout, cursor_x_, cursor_y_);
+    const int first_entry = palette_page_ * kPaletteSlots;
+    const int on_page = std::clamp(static_cast<int>(palette_.size()) - first_entry, 0, kPaletteSlots);
+    const int hover_palette = creative ? palette_at(layout, on_page, cursor_x_, cursor_y_) : -1;
+    const int hover_button = creative ? page_button_at(layout, cursor_x_, cursor_y_) : -1;
 
     auto draw_cell = [&](const GuiRect& r, bool hovered) {
         gui_.rect(r.x - 1.0F, r.y - 1.0F, r.w + 2.0F, r.h + 2.0F, 0.35F, 0.35F, 0.35F);
@@ -1283,31 +1555,61 @@ void Game::draw_inventory() {
         if (hovered) gui_.rect(r, 1.0F, 1.0F, 1.0F, 0.35F);
     };
     if (creative) {
-        for (std::size_t i = 0; i < kPalette.size(); ++i) {
-            draw_cell(layout.palette[i], static_cast<int>(i) == hover_palette);
-            gui_.block_icon(kPalette[i], layout.palette[i]);
+        const int pages = palette_page_count(static_cast<int>(palette_.size()));
+        gui_.button(layout.page_prev, "<", hover_button == 0);
+        gui_.button(layout.page_next, ">", hover_button == 1);
+        gui_.text_centered((layout.page_prev.x + layout.page_next.x + layout.page_next.w) * 0.5F, layout.page_prev.y + 3.0F,
+                           std::to_string(palette_page_ + 1) + "/" + std::to_string(pages), 0.25F, 0.25F, 0.25F, 1.0F, false);
+        for (int i = 0; i < on_page; ++i) {
+            const GuiRect& cell = layout.palette[static_cast<std::size_t>(i)];
+            draw_cell(cell, i == hover_palette);
+            draw_slot(palette_stack(palette_[static_cast<std::size_t>(first_entry + i)]), cell, false);
         }
     }
     for (int i = 0; i < kInventorySlots; ++i) {
         const GuiRect& r = layout.slots[static_cast<std::size_t>(i)];
         draw_cell(r, i == hover_slot);
-        const BlockSlot& slot = inventory_.at(i);
-        if (slot.empty()) continue;
-        gui_.block_icon(slot.block, r);
-        if (slot.count > 1) {
-            const std::string count = std::to_string(slot.count);
-            gui_.text(r.x + r.w - static_cast<float>(text_width(count)) + 1.0F, r.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+        draw_slot(inventory_.at(i), r, true);
+    }
+    {
+        // Armor column to the right of the panel.
+        const GuiRect& top = layout.armor[0];
+        gui_.rect(top.x - 5.0F, top.y - 5.0F, kSlotPitch + 8.0F, 4.0F * kSlotPitch + 7.0F, 0.08F, 0.08F, 0.08F);
+        gui_.rect(top.x - 4.0F, top.y - 4.0F, kSlotPitch + 6.0F, 4.0F * kSlotPitch + 5.0F, 0.77F, 0.77F, 0.77F);
+        static const char* const kArmorLetters[4] = {"H", "C", "L", "B"};
+        for (int i = 0; i < ArmorSet::kPieces; ++i) {
+            const GuiRect& r = layout.armor[static_cast<std::size_t>(i)];
+            draw_cell(r, i == hover_armor);
+            if (armor_.at(i).empty()) gui_.text(r.x + 6.0F, r.y + 6.0F, kArmorLetters[i], 0.4F, 0.4F, 0.4F, 1.0F, false);
+            else draw_slot(armor_.at(i), r, false);
         }
+        gui_.text(top.x - 2.0F, top.y + 4.0F * kSlotPitch + 1.0F, "ARM " + std::to_string(armor_.points()), 0.25F, 0.25F, 0.25F, 1.0F, false);
     }
     const GuiRect& chosen = layout.slots[static_cast<std::size_t>(selected_slot_)];
     gui_.outline({chosen.x - 2.0F, chosen.y - 2.0F, chosen.w + 4.0F, chosen.h + 4.0F}, 1.0F, 1.0F, 0.85F, 0.25F);
 
     if (!carried_.empty()) {
         const GuiRect at{cursor_x_ - 8.0F, cursor_y_ - 8.0F, 16.0F, 16.0F};
-        gui_.block_icon(carried_.block, at);
-        if (carried_.count > 1) {
-            const std::string count = std::to_string(carried_.count);
-            gui_.text(at.x + at.w - static_cast<float>(text_width(count)) + 1.0F, at.y + 10.0F, count, 1.0F, 1.0F, 1.0F);
+        draw_slot(carried_, at, true);
+    } else {
+        // Tooltip for what is under the cursor.
+        BlockSlot hovered;
+        if (hover_palette >= 0) hovered = palette_stack(palette_[static_cast<std::size_t>(first_entry + hover_palette)]);
+        else if (hover_slot >= 0) hovered = inventory_.at(hover_slot);
+        else if (hover_armor >= 0) hovered = armor_.at(hover_armor);
+        if (!hovered.empty()) {
+            std::vector<std::string> lines;
+            if (hovered.is_item()) {
+                if (const ItemInfo* info = hovered.info()) lines = item_tooltip(*info, hovered.damage);
+            } else {
+                lines.push_back(slot_name(hovered));
+                const float hardness = block_hardness(hovered.block);
+                lines.push_back(hardness < 0.0F ? std::string("Unbreakable") : "Hardness: " + format_stat(hardness));
+                const ToolKind best = preferred_tool(hovered.block);
+                if (best != ToolKind::None) lines.push_back(std::string("Best tool: ") + tool_name(best));
+                if (needs_pickaxe_to_drop(hovered.block)) lines.push_back("Drops only with a pickaxe");
+            }
+            draw_tooltip(lines);
         }
     }
 }

@@ -1,6 +1,7 @@
 #include "block_inventory.hpp"
 #include "font.hpp"
 #include "gamemode.hpp"
+#include "item_data.hpp"
 #include "png.hpp"
 #include "png_write.hpp"
 #include "survival.hpp"
@@ -140,6 +141,268 @@ int main() {
         full.clear();
         CHECK(full.add(Block::Stone, 64 * 36 + 9) == 9);
         CHECK(full.count_of(Block::Stone) == 64 * 36);
+    }
+
+
+    // Item table: vanilla numbers.
+    {
+        const auto& items = all_items();
+        CHECK(items.size() > 100);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            CHECK(items[i].id == kFirstItemId + static_cast<int>(i));
+            CHECK(find_item(items[i].id) == &items[i]);
+            CHECK(!items[i].key.empty() && !items[i].name.empty() && items[i].max_stack >= 1);
+            for (std::size_t j = i + 1; j < items.size(); ++j) CHECK(items[i].key != items[j].key);
+        }
+        CHECK(find_item(0) == nullptr && find_item(7) == nullptr && find_item(kFirstItemId + 100000) == nullptr);
+        CHECK(find_item_by_key("nope") == nullptr);
+
+        const ItemInfo* sword = find_item_by_key("diamond_sword");
+        CHECK(sword != nullptr && sword->attack_damage == 7.0F && sword->durability == 1561 && sword->max_stack == 1);
+        CHECK(find_item_by_key("wooden_sword")->attack_damage == 4.0F);
+        CHECK(find_item_by_key("stone_sword")->attack_damage == 5.0F);
+        CHECK(find_item_by_key("iron_sword")->attack_damage == 6.0F);
+        CHECK(find_item_by_key("golden_sword")->attack_damage == 4.0F && find_item_by_key("golden_sword")->durability == 32);
+        CHECK(find_item_by_key("netherite_sword")->attack_damage == 8.0F && find_item_by_key("netherite_sword")->durability == 2031);
+        CHECK(find_item_by_key("wooden_pickaxe")->attack_damage == 2.0F && find_item_by_key("diamond_pickaxe")->attack_damage == 5.0F);
+        CHECK(find_item_by_key("netherite_pickaxe")->attack_damage == 6.0F);
+        CHECK(find_item_by_key("wooden_shovel")->attack_damage == 2.5F && find_item_by_key("diamond_shovel")->attack_damage == 5.5F);
+        CHECK(find_item_by_key("wooden_axe")->attack_damage == 7.0F && find_item_by_key("iron_axe")->attack_damage == 9.0F);
+        CHECK(find_item_by_key("netherite_axe")->attack_damage == 10.0F);
+        CHECK(find_item_by_key("diamond_hoe")->attack_speed == 4.0F && find_item_by_key("stone_hoe")->attack_speed == 2.0F);
+        CHECK(find_item_by_key("golden_pickaxe")->mining_speed == 12.0F && find_item_by_key("iron_pickaxe")->mining_speed == 6.0F);
+        CHECK(find_item_by_key("shears")->durability == 238);
+        CHECK(find_item_by_key("bow")->durability == 384 && find_item_by_key("trident")->attack_damage == 9.0F);
+
+        const ItemInfo* chest = find_item_by_key("diamond_chestplate");
+        CHECK(chest != nullptr && chest->armor_points == 8 && chest->armor_toughness == 2.0F && chest->durability == 528);
+        CHECK(chest->armor_slot == ArmorSlot::Chest);
+        CHECK(find_item_by_key("leather_helmet")->durability == 55 && find_item_by_key("iron_boots")->durability == 195);
+        CHECK(find_item_by_key("netherite_helmet")->durability == 407 && find_item_by_key("netherite_helmet")->knockback_resistance == 0.1F);
+        CHECK(find_item_by_key("golden_leggings")->armor_points == 3 && find_item_by_key("chainmail_leggings")->armor_points == 4);
+        CHECK(find_item_by_key("turtle_helmet")->armor_slot == ArmorSlot::Head);
+        int armor_total = 0;
+        for (const char* piece : {"helmet", "chestplate", "leggings", "boots"}) {
+            armor_total += find_item_by_key(std::string("diamond_") + piece)->armor_points;
+        }
+        CHECK(armor_total == 20);                                  // a full diamond set is 20 armor points
+
+        const ItemInfo* steak = find_item_by_key("cooked_beef");
+        CHECK(steak != nullptr && steak->food == 8 && steak->saturation == 12.8F && steak->category == ItemCategory::Food);
+        CHECK(find_item_by_key("golden_apple")->always_edible && !find_item_by_key("apple")->always_edible);
+        CHECK(find_item_by_key("bread")->food == 5 && find_item_by_key("golden_carrot")->saturation == 14.4F);
+        CHECK(find_item_by_key("mushroom_stew")->max_stack == 1);
+        CHECK(find_item_by_key("ender_pearl")->max_stack == 16);
+
+        // Tools and blocks.
+        const ItemInfo* wooden_pickaxe = find_item_by_key("wooden_pickaxe");
+        const ItemInfo* diamond_pickaxe = find_item_by_key("diamond_pickaxe");
+        const ItemInfo* iron_shovel = find_item_by_key("iron_shovel");
+        CHECK(preferred_tool(Block::Stone) == ToolKind::Pickaxe && preferred_tool(Block::Wood) == ToolKind::Axe);
+        CHECK(preferred_tool(Block::Dirt) == ToolKind::Shovel && preferred_tool(Block::Bedrock) == ToolKind::None);
+        CHECK(std::fabs(break_time_with(Block::Stone, nullptr) - 7.5F) < 1e-4F);              // stone by hand: 7.5 s
+        CHECK(std::fabs(break_time_with(Block::Stone, wooden_pickaxe) - 1.125F) < 1e-4F);
+        CHECK(std::fabs(break_time_with(Block::Stone, diamond_pickaxe) - 0.28125F) < 1e-4F);
+        CHECK(std::fabs(break_time_with(Block::Dirt, nullptr) - 0.75F) < 1e-4F);
+        CHECK(std::fabs(break_time_with(Block::Dirt, iron_shovel) - 0.125F) < 1e-4F);
+        CHECK(std::fabs(break_time_with(Block::Dirt, wooden_pickaxe) - 0.75F) < 1e-4F);       // wrong tool: no bonus
+        CHECK(break_time_with(Block::Bedrock, diamond_pickaxe) < 0.0F);
+        CHECK(std::fabs(break_time_with(Block::Leaves, find_item_by_key("shears")) - 0.02F) < 1e-4F);
+        CHECK(drops_block(Block::Dirt, nullptr) && !drops_block(Block::Stone, nullptr));
+        CHECK(!drops_block(Block::Stone, iron_shovel) && drops_block(Block::Stone, wooden_pickaxe));
+
+        // Wear.
+        CHECK(!is_broken(*wooden_pickaxe, 58) && is_broken(*wooden_pickaxe, 59));
+        CHECK(worn_damage(10, 2) == 12);
+
+        // Armor formula: defence = clamp(armor - damage / (2 + toughness / 4), armor / 5, 20); damage * (1 - defence / 25).
+        CHECK(std::fabs(damage_after_armor(10.0F, 0.0F, 0.0F) - 10.0F) < 1e-4F);
+        CHECK(std::fabs(damage_after_armor(10.0F, 20.0F, 0.0F) - 4.0F) < 1e-4F);      // 20 - 5 = 15 -> 60% off
+        CHECK(std::fabs(damage_after_armor(1.0F, 20.0F, 0.0F) - 0.22F) < 1e-4F);      // 19.5 -> 78% off
+        CHECK(std::fabs(damage_after_armor(10.0F, 8.0F, 0.0F) - 8.8F) < 1e-4F);       // 8 - 5 = 3 -> 12% off
+        CHECK(std::fabs(damage_after_armor(10.0F, 20.0F, 8.0F) - 3.0F) < 1e-4F);      // toughness 8: 20 - 2.5 = 17.5 -> 70% off
+        CHECK(std::fabs(damage_after_armor(100.0F, 20.0F, 0.0F) - 84.0F) < 1e-3F);    // armor / 5 floor: 4 -> 16% off
+        CHECK(damage_after_armor(0.0F, 10.0F, 0.0F) == 0.0F);
+
+        // Tooltips.
+        const auto tip = item_tooltip(*sword, 61);
+        CHECK(tip[0] == "Diamond Sword");
+        CHECK(tip[1] == "Attack damage: 7  speed 1.6");
+        CHECK(tip[2] == "Durability: 1500/1561");
+        const auto food_tip = item_tooltip(*steak, 0);
+        CHECK(food_tip[1] == "Food: 8  saturation 12.8");
+        const auto armor_tip = item_tooltip(*chest, 0);
+        CHECK(armor_tip[1] == "Armor: 8  toughness 2");
+        CHECK(format_stat(2.5F) == "2.5" && format_stat(3.0F) == "3" && format_stat(0.8F) == "0.8");
+    }
+
+    // Items in the inventory.
+    {
+        const int pickaxe = find_item_by_key("iron_pickaxe")->id;
+        const int pearl = find_item_by_key("ender_pearl")->id;
+        const int bread = find_item_by_key("bread")->id;
+        BlockInventory inv;
+        CHECK(inv.add_item(pickaxe, 1) == 0 && inv.add_item(pickaxe, 1) == 0);
+        CHECK(inv.at(0).item == pickaxe && inv.at(1).item == pickaxe);       // tools never stack
+        CHECK(inv.at(0).count == 1 && inv.at(0).is_item() && inv.at(0).info()->key == "iron_pickaxe");
+        CHECK(inv.add_item(pearl, 20) == 0);
+        CHECK(inv.at(2).count == 16 && inv.at(3).count == 4);                // stack of 16
+        CHECK(inv.add_item(bread, 70) == 0 && inv.at(4).count == 64 && inv.at(5).count == 6);
+        CHECK(inv.count_of_item(bread) == 70 && inv.count_of(Block::Stone) == 0);
+        CHECK(inv.find_in_hotbar(Block::Stone) == -1);
+
+        // Blocks and items of different kinds do not merge.
+        CHECK(inv.add(Block::Stone, 5) == 0 && inv.at(6).block == Block::Stone && inv.at(6).item == 0);
+        CHECK(!inv.at(6).same_kind(inv.at(4)) && inv.at(4).same_kind(inv.at(5)));
+
+        // Wear: a worn tool is not merged with a new one and breaks after its durability.
+        BlockInventory wear;
+        wear.set_slot(0, make_item_slot(find_item_by_key("wooden_pickaxe")->id, 1));
+        for (int i = 0; i < 58; ++i) CHECK(!wear.wear(0));
+        CHECK(wear.at(0).damage == 58 && !wear.at(0).empty());
+        CHECK(wear.wear(0) && wear.at(0).empty());                           // the 59th use breaks it
+        CHECK(!wear.wear(0));                                                // nothing to wear
+        wear.set(1, Block::Stone, 10);
+        CHECK(!wear.wear(1) && wear.at(1).count == 10);                      // blocks do not wear
+
+        // Dropping keeps the item and its wear.
+        BlockInventory drops;
+        drops.set_slot(0, make_item_slot(pickaxe, 1, 17));
+        const BlockSlot dropped = drops.drop(0, false);
+        CHECK(dropped.item == pickaxe && dropped.damage == 17 && dropped.count == 1 && drops.at(0).empty());
+
+        // Count clamps to the item's stack size.
+        BlockInventory clamped;
+        clamped.set_slot(0, make_item_slot(pickaxe, 5));
+        CHECK(clamped.at(0).count == 1);
+        clamped.set_slot(1, make_item_slot(bread, 500));
+        CHECK(clamped.at(1).count == 64);
+        BlockSlot nothing;
+        nothing.item = bread;       // count 0
+        clamped.set_slot(2, nothing);
+        CHECK(clamped.at(2).empty());
+
+        // Overflow of items is reported.
+        BlockInventory full;
+        for (int i = 0; i < BlockInventory::kSlots; ++i) full.set_slot(i, make_item_slot(pickaxe, 1));
+        CHECK(full.add_item(pickaxe, 1) == 1 && full.add(Block::Dirt, 3) == 3);
+    }
+
+
+    // Hunger and regeneration.
+    {
+        Hunger h;
+        Vitals v;
+        CHECK(h.food == 20.0F && h.saturation == 5.0F && !h.can_eat(false) && h.can_eat(true));
+        // 4 exhaustion uses 1 saturation first.
+        h.add_exhaustion(4.0F);
+        CHECK(h.tick(v, 0.0F) == 0.0F && h.saturation == 4.0F && h.food == 20.0F && h.exhaustion == 0.0F);
+        h.add_exhaustion(-5.0F);
+        CHECK(h.exhaustion == 0.0F);                       // negative amounts are ignored
+        h.saturation = 0.0F;
+        h.add_exhaustion(9.0F);                             // two food points and 1 left over
+        (void)h.tick(v, 0.0F);
+        CHECK(h.food == 18.0F && std::fabs(h.exhaustion - 1.0F) < 1e-5F);
+        CHECK(h.can_eat(false));
+
+        // Eating: food caps at 20, saturation never exceeds food.
+        h.eat(8, 12.8F);
+        CHECK(h.food == 20.0F && h.saturation == 12.8F);
+        h.eat(4, 100.0F);
+        CHECK(h.food == 20.0F && h.saturation == 20.0F);
+        h.eat(-3, -1.0F);
+        CHECK(h.food == 20.0F && h.saturation == 20.0F);
+
+        // Natural healing: one point per 4 seconds at 18+ food, costing exhaustion.
+        Hunger healing;
+        healing.saturation = 0.0F;
+        Vitals hurt;
+        hurt.health = 10.0F;
+        for (int i = 0; i < 15; ++i) (void)healing.tick(hurt, 0.25F);   // 3.75 s
+        CHECK(hurt.health == 10.0F);
+        (void)healing.tick(hurt, 0.25F);                                // 4 s
+        CHECK(hurt.health == 11.0F && std::fabs(healing.exhaustion - 6.0F) < 1e-5F);
+        // At 17 food there is no healing.
+        Hunger low;
+        low.food = 17.0F;
+        low.saturation = 0.0F;
+        Vitals low_vitals;
+        low_vitals.health = 10.0F;
+        for (int i = 0; i < 40; ++i) (void)low.tick(low_vitals, 0.25F);
+        CHECK(low_vitals.health == 10.0F);
+
+        // Starvation: one point every 4 seconds, stops at one point.
+        Hunger starving;
+        starving.food = 0.0F;
+        starving.saturation = 0.0F;
+        Vitals weak;
+        weak.health = 3.0F;
+        float damage = 0.0F;
+        for (int i = 0; i < 16; ++i) damage += starving.tick(weak, 0.25F);   // 4 s
+        CHECK(damage == 1.0F && weak.health == 2.0F);
+        for (int i = 0; i < 80; ++i) damage += starving.tick(weak, 0.25F);   // 20 s more
+        CHECK(weak.health == 1.0F && damage == 2.0F);
+
+        // Regeneration II heals one point per 1.25 s for its duration.
+        Vitals regen;
+        regen.health = 5.0F;
+        regen.add_regeneration(5.0F);
+        for (int i = 0; i < 20; ++i) regen.tick_regeneration(0.25F);        // 5 s
+        CHECK(regen.health == 9.0F && regen.regen_remaining == 0.0F);
+        regen.tick_regeneration(1.0F);
+        CHECK(regen.health == 9.0F);
+        regen.add_regeneration(2.0F);
+        regen.add_regeneration(1.0F);                                       // the longer one stays
+        CHECK(regen.regen_remaining == 2.0F);
+        regen.reset();
+        CHECK(regen.regen_remaining == 0.0F && regen.health == kMaxHealth);
+
+        CHECK(food_regeneration_seconds(*find_item_by_key("golden_apple")) == 5.0F);
+        CHECK(food_regeneration_seconds(*find_item_by_key("enchanted_golden_apple")) == 20.0F);
+        CHECK(food_regeneration_seconds(*find_item_by_key("apple")) == 0.0F);
+        CHECK(eating_seconds(*find_item_by_key("dried_kelp")) == 0.8F && eating_seconds(*find_item_by_key("bread")) == 1.6F);
+    }
+
+    // Worn armor.
+    {
+        auto piece = [](const char* key, int damage = 0) { return make_item_slot(find_item_by_key(key)->id, 1, damage); };
+        ArmorSet armor;
+        CHECK(armor.points() == 0 && armor.toughness() == 0.0F && armor.reduce(10.0F) == 10.0F);
+        CHECK(ArmorSet::slot_for(piece("diamond_helmet")) == 0 && ArmorSet::slot_for(piece("diamond_chestplate")) == 1);
+        CHECK(ArmorSet::slot_for(piece("diamond_leggings")) == 2 && ArmorSet::slot_for(piece("diamond_boots")) == 3);
+        CHECK(ArmorSet::slot_for(piece("diamond_pickaxe")) == -1 && ArmorSet::slot_for(BlockSlot{}) == -1);
+        BlockSlot stone;
+        stone.block = Block::Stone;
+        stone.count = 1;
+        CHECK(ArmorSet::slot_for(stone) == -1);
+
+        // A pickaxe does not fit; it comes back unchanged.
+        const BlockSlot rejected = armor.equip(piece("diamond_pickaxe"));
+        CHECK(rejected.item == piece("diamond_pickaxe").item && armor.points() == 0);
+
+        CHECK(armor.equip(piece("diamond_helmet", 5)).empty());
+        CHECK(armor.points() == 3 && armor.toughness() == 2.0F && armor.at(0).damage == 5);
+        CHECK(armor.equip(piece("diamond_chestplate")).empty());
+        CHECK(armor.equip(piece("diamond_leggings")).empty());
+        CHECK(armor.equip(piece("diamond_boots")).empty());
+        CHECK(armor.points() == 20 && armor.toughness() == 8.0F);
+        CHECK(std::fabs(armor.reduce(10.0F) - 3.0F) < 1e-4F);        // 70% off
+
+        // Swapping returns the old piece (with its wear).
+        const BlockSlot old = armor.equip(piece("iron_helmet"));
+        CHECK(old.item == piece("diamond_helmet").item && old.damage == 5);
+        CHECK(armor.points() == 19 && armor.toughness() == 6.0F);
+        const BlockSlot taken = armor.take(0);
+        CHECK(taken.item == piece("iron_helmet").item && armor.at(0).empty() && armor.points() == 17);
+        CHECK(armor.take(0).empty());
+        armor.clear();
+        CHECK(armor.points() == 0);
+
+        // The count is always one piece.
+        BlockSlot many = piece("leather_boots");
+        many.count = 3;
+        (void)armor.equip(many);
+        CHECK(armor.at(3).count == 1 && armor.points() == 1);
     }
 
     // Font.
