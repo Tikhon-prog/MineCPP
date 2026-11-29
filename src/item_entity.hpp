@@ -137,6 +137,17 @@ private:
             Vec3 next = e.position;
             (axis == 0 ? next.x : axis == 1 ? next.y : next.z) += step;
             if (box_hits(next, solid)) {
+                // Bisect so the item touches the obstacle instead of stopping up to a step short.
+                float lo = 0.0F;
+                float hi = 1.0F;
+                for (int k = 0; k < 6; ++k) {
+                    const float mid = 0.5F * (lo + hi);
+                    Vec3 probe = e.position;
+                    (axis == 0 ? probe.x : axis == 1 ? probe.y : probe.z) += step * mid;
+                    if (box_hits(probe, solid)) hi = mid;
+                    else lo = mid;
+                }
+                (axis == 0 ? e.position.x : axis == 1 ? e.position.y : e.position.z) += step * lo;
                 if (axis == 0) e.velocity.x = 0.0F;
                 else if (axis == 2) e.velocity.z = 0.0F;
                 else {
