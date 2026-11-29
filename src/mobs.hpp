@@ -218,6 +218,27 @@ public:
         return m.dead();
     }
 
+    // Shoves a mob away from `from` without hurting it (snowballs).
+    void push(std::size_t index, const Vec3& from, float strength) {
+        if (index >= mobs_.size()) return;
+        Mob& m = mobs_[index];
+        if (m.dead()) return;
+        float dx = m.position.x - from.x;
+        float dz = m.position.z - from.z;
+        const float dist = std::sqrt(dx * dx + dz * dz);
+        if (dist < 0.001F) {
+            dx = 1.0F;
+            dz = 0.0F;
+        } else {
+            dx /= dist;
+            dz /= dist;
+        }
+        m.velocity.x = dx * 5.0F * strength;
+        m.velocity.z = dz * 5.0F * strength;
+        if (m.on_ground) m.velocity.y = 3.0F * strength;
+        m.knockback_timer = 0.3F;
+    }
+
     // The nearest mob the ray hits within `max_distance`.
     [[nodiscard]] MobHit raycast(const Vec3& origin, const Vec3& direction, float max_distance) const {
         MobHit best;

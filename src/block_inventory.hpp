@@ -17,6 +17,7 @@ struct BlockSlot {
     int count = 0;
     int item = 0;     // item id (>= kFirstItemId) when this is an item; then `block` is Air
     int damage = 0;   // uses so far, for tools and armor
+    bool charged = false;   // a loaded crossbow
 
     [[nodiscard]] bool empty() const { return count <= 0 || (block == Block::Air && item == 0); }
     [[nodiscard]] bool is_item() const { return item != 0; }
@@ -149,6 +150,15 @@ public:
             if (!s.empty() && s.item == item) total += s.count;
         }
         return total;
+    }
+
+    // First slot holding this item id, or -1.
+    [[nodiscard]] int find_item(int item) const {
+        for (int i = 0; i < kSlots; ++i) {
+            const BlockSlot& s = slots_[static_cast<std::size_t>(i)];
+            if (!s.empty() && s.item == item) return i;
+        }
+        return -1;
     }
 
     // Hotbar slot holding `block`, or -1.

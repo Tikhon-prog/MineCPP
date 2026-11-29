@@ -2,6 +2,7 @@
 #include "crafting.hpp"
 #include "item_entity.hpp"
 #include "mobs.hpp"
+#include "projectiles.hpp"
 #include "font.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
@@ -643,6 +644,88 @@ int main() {
         for (int i = 0; i < 80; ++i) (void)climbers.update(0.05F, {5.5F, 1.0F, 0.5F}, true, step);
         CHECK(climbers.mobs()[0].position.x > 4.0F);
         CHECK(climbers.mobs()[0].position.y > 0.9F);
+    }
+
+    // Projectiles.
+    {
+        const auto wall = [](int x, int, int) { return x >= 10; };
+        const auto nobody = [](const Vec3&, const Vec3&, float) { return MobHit{}; };
+        const int arrow_id = find_item_by_key("arrow")->id;
+
+        CHECK(bow_power(0.0F) == 0.0F && bow_power(1.0F) == 1.0F && bow_power(3.0F) == 1.0F);
+        CHECK(std::fabs(bow_power(0.5F) - 0.416667F) < 1e-4F);
+
+        // An arrow flies, drops a little and sticks in the wall; it stays there.
+        Projectiles shots;
+        Projectile arrow;
+        arrow.kind = ProjectileKind::Arrow;
+        arrow.position = {0.5F, 1.5F, 0.5F};
+        arrow.velocity = {60.0F, 0.0F, 0.0F};
+        arrow.damage = 6.0F;
+        arrow.payload = make_item_slot(arrow_id, 1);
+        shots.launch(arrow);
+        std::vector<ProjectileEvent> events;
+        for (int i = 0; i < 20 && events.empty(); ++i) events = shots.update(0.05F, wall, nobody);
+        CHECK(events.size() == 1 && !events[0].hit_mob && events[0].kind == ProjectileKind::Arrow);
+        CHECK(events[0].position.x > 9.5F && events[0].position.x < 10.0F);
+        CHECK(events[0].position.y < 1.5F);                    // gravity pulled it down
+        CHECK(shots.size() == 1 && shots.items()[0].stuck);
+        const Vec3 where = shots.items()[0].position;
+        (void)shots.update(0.05F, wall, nobody);
+        CHECK(shots.items()[0].position.x == where.x && shots.items()[0].position.y == where.y);
+
+        // Picking it up: not from far away, yes from close by.
+        BlockInventory pack;
+        CHECK(shots.collect({0.0F, 0.0F, 0.0F}, 1.8F, pack) == 0 && shots.size() == 1);
+        CHECK(shots.collect({where.x, where.y - 0.9F, where.z}, 1.8F, pack) == 1);
+        CHECK(shots.size() == 0 && pack.count_of_item(arrow_id) == 1);
+
+        // A mob in the way takes the hit and the arrow is gone.
+        const auto plane = [](const Vec3& from, const Vec3& dir, float len) {
+            if (dir.x > 0.0F && from.x <= 5.5F && from.x + dir.x * len >= 5.5F) return MobHit{true, 0, (5.5F - from.x) / dir.x};
+            return MobHit{};
+        };
+        Projectiles at_mob;
+        Projectile bolt = arrow;
+        bolt.position = {0.5F, 1.5F, 0.5F};
+        at_mob.launch(bolt);
+        events.clear();
+        for (int i = 0; i < 20 && events.empty(); ++i) events = at_mob.update(0.05F, wall, plane);
+        CHECK(events.size() == 1 && events[0].hit_mob && events[0].mob_index == 0 && events[0].damage == 6.0F);
+        CHECK(std::fabs(events[0].position.x - 5.5F) < 1e-3F);
+        CHECK(at_mob.size() == 0);
+
+        // Thrown items vanish where they land.
+        Projectiles balls;
+        Projectile ball;
+        ball.kind = ProjectileKind::Snowball;
+        ball.position = {0.5F, 1.5F, 0.5F};
+        ball.velocity = {30.0F, 0.0F, 0.0F};
+        balls.launch(ball);
+        events.clear();
+        for (int i = 0; i < 20 && events.empty(); ++i) events = balls.update(0.05F, wall, nobody);
+        CHECK(events.size() == 1 && !events[0].hit_mob && events[0].kind == ProjectileKind::Snowball);
+        CHECK(balls.size() == 0);
+
+        // The cap holds, and a stuck arrow disappears after a minute.
+        Projectiles many;
+        for (std::size_t i = 0; i < Projectiles::kMaxProjectiles + 10; ++i) many.launch(arrow);
+        CHECK(many.size() == Projectiles::kMaxProjectiles);
+        Projectiles old;
+        old.launch(arrow);
+        for (int i = 0; i < 20; ++i) (void)old.update(0.05F, wall, nobody);
+        CHECK(old.size() == 1 && old.items()[0].stuck);
+        for (int i = 0; i < 650; ++i) (void)old.update(0.1F, wall, nobody);
+        CHECK(old.size() == 0);
+
+        // Snowballs shove mobs without hurting them.
+        const auto flat = [](int, int y, int) { return y < 0 ? MobCell::Solid : MobCell::Open; };
+        Mobs shoved(2U);
+        CHECK(shoved.spawn(MobKind::Pig, {0.5F, 0.0F, 0.5F}));
+        (void)shoved.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);
+        shoved.push(0, {0.0F, 0.0F, 0.5F}, 1.0F);
+        for (int i = 0; i < 3; ++i) (void)shoved.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);
+        CHECK(shoved.mobs()[0].position.x > 0.6F && shoved.mobs()[0].health == 10.0F);
     }
 
     std::cout << "gameplay tests passed\n";
