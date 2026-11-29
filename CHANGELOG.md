@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 — Dropped items and crafting
+
+- Item entities (`item_entity.hpp`): broken blocks and thrown items (Q, Ctrl+Q) now lie in the world as small spinning cubes. Gravity and drag like the game, block collision, pickup radius about 1 block, pickup delay (0.5 s after a break, 2 s after a throw), equal stacks nearby merge, despawn after 5 minutes, at most 512 at once. Survival and adventure pick them up; creative and spectator do not.
+- Crafting (`crafting.hpp`): 3x3 grid and result slot in the survival and adventure inventory (no crafting table yet, the 3x3 grid is always there). Shaped recipes (mirror allowed, pattern may sit anywhere in the grid) and shapeless ones. Recipes: log -> 4 oak planks, 2 planks -> 4 sticks, wooden and stone pickaxe/axe/shovel/hoe/sword. Closing the inventory returns the grid contents.
+- New item `oak_planks` (crafting material only; planks are not a placeable block yet).
+- Closing the inventory now returns a carried item stack too (before it only returned blocks).
+- New tests in `minecpp_gameplay_tests`: recipes (shifted, mirrored, extra ingredient), drops (falling, pickup range, merge, delay, despawn, full inventory).
+- Not compiled by the author; the first build is the first real test.
+
 ## 0.6.0 — Items, tools, food, armor
 
 - Item table `item_data.hpp` (~170 items: all tools and swords of six tiers, hoes, shears, 6 armor sets x 4 pieces + turtle shell, about 40 foods, about 40 materials and misc items). Numbers are the vanilla ones written from memory (durability, mining speed, attack damage and speed, armor points, toughness, hunger and saturation); they are NOT read from the jar. Textures come from your own jar (`textures/item/<key>.png`), flat fallback when missing.

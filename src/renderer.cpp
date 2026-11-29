@@ -744,7 +744,12 @@ void Game::break_block(BlockPos position) {
     if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
     if (rules.infinite_blocks) return;
     hunger_.add_exhaustion(0.005F);
-    if (drops_block(block, tool) && inventory_.add(block, 1) > 0) show_notice("Inventory full");
+    if (drops_block(block, tool)) {
+        BlockSlot drop;
+        drop.block = block;
+        drop.count = 1;
+        item_entities_.spawn_block_drop(drop, position.x, position.y, position.z, ++drop_counter_ * 2654435761U);
+    }
     if (tool != nullptr && tool->durability > 0) {
         const std::string name = tool->name;
         // Swords wear twice as fast on blocks, like the game.
@@ -926,15 +931,21 @@ void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item
         const bool whole = glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS;
         const BlockSlot dropped = inventory_.drop(selected_slot_, whole);
         if (!dropped.empty()) {
-            // There are no item entities yet, so a dropped item is simply gone.
+            item_entities_.spawn_thrown(dropped, eye_position(), look_direction());
             show_notice("Dropped " + std::to_string(dropped.count) + " x " + slot_name(dropped));
         }
     }
 }
 
 void Game::close_inventory() {
+    for (BlockSlot& cell : craft_grid_) {
+        if (!cell.empty() && inventory_.add_slot(cell) > 0) {
+            item_entities_.spawn_thrown(cell, eye_position(), look_direction());
+        }
+        cell = BlockSlot{};
+    }
     if (!carried_.empty() && !rules_for(mode_).infinite_blocks) {
-        (void)inventory_.add(carried_.block, carried_.count);
+        if (inventory_.add_slot(carried_) > 0) show_notice("Inventory full");
     }
     carried_ = BlockSlot{};
 }
@@ -980,6 +991,58 @@ void Game::click_inventory_slot(int slot, bool right_click) {
     }
 }
 
+// A crafting grid cell behaves like an inventory slot.
+void Game::click_craft_slot(int index, bool right_click) {
+    BlockSlot& cell = craft_grid_[static_cast<std::size_t>(index)];
+    const BlockSlot current = cell;
+    auto same = [&]() { return !current.empty() && current.same_kind(carried_) && current.damage == carried_.damage; };
+    if (!right_click) {
+        if (carried_.empty()) {
+            carried_ = current;
+            cell = BlockSlot{};
+        } else if (same()) {
+            const int moved = std::min(carried_.count, current.stack_limit() - current.count);
+            cell.count += moved;
+            carried_.count -= moved;
+            if (carried_.count <= 0) carried_ = BlockSlot{};
+        } else {
+            cell = carried_;
+            carried_ = current;
+        }
+        return;
+    }
+    if (carried_.empty()) {
+        if (current.empty()) return;
+        const int taken = (current.count + 1) / 2;
+        carried_ = current;
+        carried_.count = taken;
+        cell.count -= taken;
+        if (cell.count <= 0) cell = BlockSlot{};
+    } else if (current.empty() || (same() && current.count < current.stack_limit())) {
+        const int had = current.empty() ? 0 : current.count;
+        cell = carried_;
+        cell.count = had + 1;
+        if (--carried_.count <= 0) carried_ = BlockSlot{};
+    } else {
+        cell = carried_;
+        carried_ = current;
+    }
+}
+
+// Taking the result: needs an empty hand or the same item; uses one of each ingredient.
+void Game::click_craft_output() {
+    const BlockSlot result = crafting_.match(craft_grid_);
+    if (result.empty()) return;
+    if (!carried_.empty()) {
+        if (!carried_.same_kind(result) || carried_.damage != result.damage ||
+            carried_.count + result.count > carried_.stack_limit()) return;
+        carried_.count += result.count;
+    } else {
+        carried_ = result;
+    }
+    CraftingBook::consume(craft_grid_);
+}
+
 // Clicking an armor slot: take the piece off, or swap in the carried piece.
 void Game::click_armor_slot(int index) {
     if (carried_.empty()) {
@@ -1015,8 +1078,15 @@ void Game::update_inventory_screen() {
     const int palette = creative ? palette_at(layout, on_page, cursor_x_, cursor_y_) : -1;
     const int slot = slot_at(layout, cursor_x_, cursor_y_);
     const int armor_slot = armor_at(layout, cursor_x_, cursor_y_);
+    const bool crafting = !creative && mode_ != GameMode::Spectator;
+    const int craft_slot = crafting ? craft_at(layout, cursor_x_, cursor_y_) : -1;
+    const bool craft_result = crafting && layout.craft_out.contains(cursor_x_, cursor_y_);
     const int page_button = creative ? page_button_at(layout, cursor_x_, cursor_y_) : -1;
-    if (armor_slot >= 0) {
+    if (craft_slot >= 0) {
+        click_craft_slot(craft_slot, right_click);
+    } else if (craft_result) {
+        if (left_click) click_craft_output();
+    } else if (armor_slot >= 0) {
         if (left_click) click_armor_slot(armor_slot);
     } else if (page_button >= 0) {
         if (left_click) palette_page_ = step_selection(palette_page_, page_button == 0 ? -1 : 1, pages);
@@ -1103,6 +1173,7 @@ void Game::update(float delta_time) {
 
     update_player(delta_time, screen_ == Screen::None);
     update_vitals(delta_time);
+    update_item_entities(delta_time);
     update_target();
     if (screen_ == Screen::None) {
         handle_block_interaction(delta_time);
@@ -1111,6 +1182,56 @@ void Game::update(float delta_time) {
         mining_active_ = false;
         mining_progress_ = 0.0F;
     }
+}
+
+void Game::update_item_entities(float delta_time) {
+    item_entities_.update(delta_time, [this](int x, int y, int z) {
+        if (!world_.is_chunk_loaded(x, z)) return true;
+        return is_solid(world_.get_block(x, y, z));
+    });
+    if (mode_ == GameMode::Spectator) return;
+    if (rules_for(mode_).infinite_blocks) return;   // creative takes nothing from the floor
+    (void)item_entities_.collect(player_.position, kPlayerHeight, inventory_);
+}
+
+// Dropped items: a small spinning, bobbing cube (blocks in their colour, items in a flat tint).
+void Game::draw_item_entities() const {
+    if (item_entities_.size() == 0) return;
+    glDisable(GL_TEXTURE_2D);
+    const float time = static_cast<float>(glfwGetTime());
+    for (const ItemEntity& e : item_entities_.items()) {
+        Color3 c{0.85F, 0.85F, 0.85F};
+        if (!e.stack.is_item()) c = block_color(e.stack.block);
+        else if (const ItemInfo* info = e.stack.info()) {
+            c = info->food > 0 ? Color3{0.85F, 0.45F, 0.25F} : Color3{0.75F, 0.75F, 0.8F};
+        }
+        const float bob = 0.05F * std::sin(time * 2.0F + e.age) + 0.12F;
+        const float spin = (time + e.age) * 45.0F;
+        const int copies = e.stack.count > 16 ? 3 : (e.stack.count > 1 ? 2 : 1);
+        for (int k = 0; k < copies; ++k) {
+            glPushMatrix();
+            glTranslatef(e.position.x + 0.07F * static_cast<float>(k), e.position.y + bob + 0.1F * static_cast<float>(k) * 0.3F,
+                         e.position.z + 0.05F * static_cast<float>(k));
+            glRotatef(spin, 0.0F, 1.0F, 0.0F);
+            const float h = 0.12F;
+            const float shade[6] = {1.0F, 0.5F, 0.8F, 0.8F, 0.65F, 0.65F};
+            glBegin(GL_QUADS);
+            auto face = [&](int s, float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2, float x3, float y3, float z3) {
+                glColor3f(c.r * shade[s], c.g * shade[s], c.b * shade[s]);
+                glVertex3f(x0, y0, z0); glVertex3f(x1, y1, z1); glVertex3f(x2, y2, z2); glVertex3f(x3, y3, z3);
+            };
+            face(0, -h, h, -h, -h, h, h, h, h, h, h, h, -h);
+            face(1, -h, -h, -h, h, -h, -h, h, -h, h, -h, -h, h);
+            face(2, -h, -h, h, h, -h, h, h, h, h, -h, h, h);
+            face(3, -h, -h, -h, -h, h, -h, h, h, -h, h, -h, -h);
+            face(4, -h, -h, -h, -h, -h, h, -h, h, h, -h, h, -h);
+            face(5, h, -h, -h, h, h, -h, h, h, h, h, -h, h);
+            glEnd();
+            glPopMatrix();
+        }
+    }
+    glColor3f(1.0F, 1.0F, 1.0F);
+    if (textured_) glEnable(GL_TEXTURE_2D);
 }
 
 void Game::take_screenshot() {
@@ -1218,6 +1339,7 @@ void Game::render_world(const Vec3& eye, float yaw, float pitch, double aspect) 
     }
     glDisableClientState(GL_VERTEX_ARRAY);
 
+    draw_item_entities();
     if (camera_ != Camera::FirstPerson) draw_player_model();
 
     if (has_target_) {
@@ -1585,6 +1707,23 @@ void Game::draw_inventory() {
         }
         gui_.text(top.x - 2.0F, top.y + 4.0F * kSlotPitch + 1.0F, "ARM " + std::to_string(armor_.points()), 0.25F, 0.25F, 0.25F, 1.0F, false);
     }
+    int hover_craft = -1;
+    bool hover_result = false;
+    BlockSlot craft_preview;
+    if (!creative && mode_ != GameMode::Spectator) {
+        hover_craft = craft_at(layout, cursor_x_, cursor_y_);
+        hover_result = layout.craft_out.contains(cursor_x_, cursor_y_);
+        craft_preview = crafting_.match(craft_grid_);
+        gui_.text(layout.craft[0].x, layout.panel.y + 6.0F, "CRAFTING", 0.25F, 0.25F, 0.25F, 1.0F, false);
+        for (int i = 0; i < 9; ++i) {
+            const GuiRect& r = layout.craft[static_cast<std::size_t>(i)];
+            draw_cell(r, i == hover_craft);
+            draw_slot(craft_grid_[static_cast<std::size_t>(i)], r, true);
+        }
+        gui_.text(layout.craft_out.x - 20.0F, layout.craft_out.y + 4.0F, "=>", 0.25F, 0.25F, 0.25F, 1.0F, false);
+        draw_cell(layout.craft_out, hover_result);
+        draw_slot(craft_preview, layout.craft_out, true);
+    }
     const GuiRect& chosen = layout.slots[static_cast<std::size_t>(selected_slot_)];
     gui_.outline({chosen.x - 2.0F, chosen.y - 2.0F, chosen.w + 4.0F, chosen.h + 4.0F}, 1.0F, 1.0F, 0.85F, 0.25F);
 
@@ -1597,6 +1736,8 @@ void Game::draw_inventory() {
         if (hover_palette >= 0) hovered = palette_stack(palette_[static_cast<std::size_t>(first_entry + hover_palette)]);
         else if (hover_slot >= 0) hovered = inventory_.at(hover_slot);
         else if (hover_armor >= 0) hovered = armor_.at(hover_armor);
+        else if (hover_craft >= 0) hovered = craft_grid_[static_cast<std::size_t>(hover_craft)];
+        else if (hover_result) hovered = craft_preview;
         if (!hovered.empty()) {
             std::vector<std::string> lines;
             if (hovered.is_item()) {

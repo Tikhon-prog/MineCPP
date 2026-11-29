@@ -151,6 +151,7 @@ struct MiscData {
 };
 
 inline constexpr MiscData kMisc[] = {
+    {"oak_planks", "Oak Planks", 64, 0, "Crafting material (placing planks is not implemented yet)"},
     {"stick", "Stick", 64, 0, "Crafting material"},
     {"coal", "Coal", 64, 0, "Fuel: smelts 8 items"},
     {"charcoal", "Charcoal", 64, 0, "Fuel: smelts 8 items"},

@@ -1,4 +1,6 @@
 #include "block_inventory.hpp"
+#include "crafting.hpp"
+#include "item_entity.hpp"
 #include "font.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
@@ -458,6 +460,100 @@ int main() {
         for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::uint8_t>((i * 7U) ^ (i >> 3U));
         const Image big_back = decode_png(encode_png_rgba(64, 48, big));
         CHECK(big_back.rgba == big);
+    }
+
+    // Crafting.
+    {
+        const CraftingBook book = CraftingBook::vanilla();
+        CHECK(book.size() > 10);
+        const int planks = find_item_by_key("oak_planks")->id;
+        const int stick = find_item_by_key("stick")->id;
+        CraftGrid grid{};
+        CHECK(book.match(grid).empty());
+        grid[4].block = Block::Wood;
+        grid[4].count = 1;
+        BlockSlot out = book.match(grid);
+        CHECK(!out.empty() && out.item == planks && out.count == 4);   // log -> 4 planks anywhere in the grid
+        CraftingBook::consume(grid);
+        CHECK(grid[4].empty());
+
+        grid = CraftGrid{};
+        grid[0] = make_item_slot(planks, 1);
+        grid[3] = make_item_slot(planks, 1);
+        out = book.match(grid);
+        CHECK(out.item == stick && out.count == 4);
+        grid[3] = BlockSlot{};
+        grid[7] = make_item_slot(planks, 1);       // two planks apart: no recipe
+        CHECK(book.match(grid).empty());
+
+        // Wooden pickaxe.
+        grid = CraftGrid{};
+        grid[0] = make_item_slot(planks, 1);
+        grid[1] = make_item_slot(planks, 1);
+        grid[2] = make_item_slot(planks, 1);
+        grid[4] = make_item_slot(stick, 1);
+        grid[7] = make_item_slot(stick, 1);
+        out = book.match(grid);
+        CHECK(!out.empty() && out.item == find_item_by_key("wooden_pickaxe")->id && out.count == 1);
+
+        // Mirrored axe.
+        grid = CraftGrid{};
+        grid[1] = make_item_slot(planks, 1);
+        grid[2] = make_item_slot(planks, 1);
+        grid[4] = make_item_slot(planks, 1);
+        grid[5] = make_item_slot(stick, 1);
+        grid[8] = make_item_slot(stick, 1);
+        CHECK(book.match(grid).item == find_item_by_key("wooden_axe")->id);
+        grid[1] = make_item_slot(planks, 1);
+        grid[0] = make_item_slot(planks, 1);       // an extra ingredient breaks the match
+        grid[2] = BlockSlot{};
+        grid[4] = BlockSlot{};
+        CHECK(book.match(grid).empty());
+    }
+
+    // Dropped item entities.
+    {
+        const auto floor_at_zero = [](int, int y, int) { return y < 0; };   // solid below y = 0
+        ItemEntities entities;
+        BlockSlot dirt;
+        dirt.block = Block::Dirt;
+        dirt.count = 3;
+        entities.spawn(dirt, {0.5F, 3.0F, 0.5F}, {0.0F, 0.0F, 0.0F}, 0.0F);
+        CHECK(entities.size() == 1);
+        for (int i = 0; i < 100; ++i) entities.update(0.05F, floor_at_zero);
+        CHECK(entities.size() == 1);
+        CHECK(entities.items()[0].on_ground);
+        CHECK(std::fabs(entities.items()[0].position.y) < 0.01F);   // rests on the floor
+
+        // Out of reach: nothing is picked up.
+        BlockInventory inv;
+        CHECK(entities.collect({10.0F, 0.0F, 10.0F}, 1.8F, inv) == 0);
+        CHECK(inv.count_of(Block::Dirt) == 0);
+        // In reach: picked up and removed.
+        CHECK(entities.collect({0.5F, 0.0F, 0.5F}, 1.8F, inv) == 3);
+        CHECK(inv.count_of(Block::Dirt) == 3 && entities.size() == 0);
+
+        // Two nearby equal stacks merge.
+        entities.spawn(dirt, {0.5F, 0.0F, 0.5F}, {}, 5.0F);
+        entities.spawn(dirt, {0.6F, 0.0F, 0.5F}, {}, 5.0F);
+        entities.update(0.05F, floor_at_zero);
+        CHECK(entities.size() == 1 && entities.items()[0].stack.count == 6);
+
+        // The pickup delay holds items back, and old items despawn.
+        entities.clear();
+        entities.spawn(dirt, {0.5F, 0.0F, 0.5F}, {}, 2.0F);
+        BlockInventory inv2;
+        CHECK(entities.collect({0.5F, 0.0F, 0.5F}, 1.8F, inv2) == 0);
+        for (int i = 0; i < 400; ++i) entities.update(0.1F, floor_at_zero);   // 40 s
+        CHECK(entities.size() == 1);
+        for (int i = 0; i < 3000; ++i) entities.update(0.1F, floor_at_zero);  // past 5 minutes
+        CHECK(entities.size() == 0);
+
+        // A full inventory keeps the rest on the floor.
+        BlockInventory full;
+        for (int i = 0; i < BlockInventory::kSlots; ++i) full.set(i, Block::Stone, 64);
+        entities.spawn(dirt, {0.5F, 0.0F, 0.5F}, {}, 0.0F);
+        CHECK(entities.collect({0.5F, 0.0F, 0.5F}, 1.8F, full) == 0 && entities.size() == 1);
     }
 
     std::cout << "gameplay tests passed\n";

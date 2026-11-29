@@ -4,6 +4,8 @@
 #include "gamemode.hpp"
 #include "gui.hpp"
 #include "item_data.hpp"
+#include "crafting.hpp"
+#include "item_entity.hpp"
 #include "math.hpp"
 #include "menu_layout.hpp"
 #include "pause_menu.hpp"
@@ -68,6 +70,8 @@ private:
     void render();
     void render_world(const Vec3& eye, float yaw, float pitch, double aspect);
     void draw_player_model() const;
+    void draw_item_entities() const;
+    void update_item_entities(float delta_time);
     void draw_hud();
     void draw_debug_text();
     void draw_pause_menu();
@@ -89,6 +93,8 @@ private:
     void break_block(BlockPos position);
     void take_screenshot();
     void close_inventory();
+    void click_craft_slot(int index, bool right_click);
+    void click_craft_output();
     void click_inventory_slot(int slot, bool right_click);
     void click_armor_slot(int index);
     void update_cursor();
@@ -139,6 +145,10 @@ private:
     double last_w_press_ = -10.0;
     float damage_flash_ = 0.0F;
     BlockSlot carried_;
+    CraftGrid craft_grid_{};
+    CraftingBook crafting_ = CraftingBook::vanilla();
+    ItemEntities item_entities_;
+    unsigned drop_counter_ = 0;
     ArmorSet armor_;
     std::vector<PaletteEntry> palette_;
     int palette_page_ = 0;

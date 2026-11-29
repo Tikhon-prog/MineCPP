@@ -83,6 +83,8 @@ struct InventoryLayout {
     GuiRect page_prev;   // creative palette page buttons
     GuiRect page_next;
     std::array<GuiRect, 4> armor{};   // helmet, chestplate, leggings, boots (right of the panel)
+    std::array<GuiRect, 9> craft{};   // 3x3 crafting grid (survival), row by row
+    GuiRect craft_out;                // crafting result
 };
 
 inline InventoryLayout layout_inventory(float view_width, float view_height) {
@@ -108,7 +110,20 @@ inline InventoryLayout layout_inventory(float view_width, float view_height) {
     for (int i = 0; i < 4; ++i) {
         layout.armor[static_cast<std::size_t>(i)] = {px + 176.0F + 8.0F, py + 18.0F + static_cast<float>(i) * kSlotPitch, kSlotSize, kSlotSize};
     }
+    for (int i = 0; i < 9; ++i) {
+        layout.craft[static_cast<std::size_t>(i)] =
+            {px + 20.0F + static_cast<float>(i % 3) * kSlotPitch, py + 18.0F + static_cast<float>(i / 3) * kSlotPitch, kSlotSize, kSlotSize};
+    }
+    layout.craft_out = {px + 112.0F, py + 36.0F, kSlotSize, kSlotSize};
     return layout;
+}
+
+// -1 = none, else 0..8 in the crafting grid.
+inline int craft_at(const InventoryLayout& layout, float x, float y) {
+    for (std::size_t i = 0; i < layout.craft.size(); ++i) {
+        if (layout.craft[i].contains(x, y)) return static_cast<int>(i);
+    }
+    return -1;
 }
 
 // Number of palette pages needed for `entries` entries.
