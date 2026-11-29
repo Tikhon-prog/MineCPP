@@ -1,6 +1,7 @@
 #include "block_inventory.hpp"
 #include "crafting.hpp"
 #include "item_entity.hpp"
+#include "mobs.hpp"
 #include "font.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
@@ -554,6 +555,94 @@ int main() {
         for (int i = 0; i < BlockInventory::kSlots; ++i) full.set(i, Block::Stone, 64);
         entities.spawn(dirt, {0.5F, 0.0F, 0.5F}, {}, 0.0F);
         CHECK(entities.collect({0.5F, 0.0F, 0.5F}, 1.8F, full) == 0 && entities.size() == 1);
+    }
+
+    // Mobs.
+    {
+        const auto flat = [](int, int y, int) { return y < 0 ? MobCell::Solid : MobCell::Open; };
+
+        // A pig falls, lands and stays on the floor while wandering.
+        Mobs mobs(7U);
+        CHECK(mobs.spawn(MobKind::Pig, {0.5F, 3.0F, 0.5F}));
+        for (int i = 0; i < 60; ++i) (void)mobs.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);
+        CHECK(mobs.mobs()[0].on_ground);
+        CHECK(mobs.mobs()[0].position.y > -0.01F && mobs.mobs()[0].position.y < 0.01F);
+        CHECK(mobs.count(MobKind::Pig) == 1 && mobs.count(MobKind::Zombie) == 0);
+
+        // A zombie next to the player bites once a second, three damage a bite.
+        Mobs zombies(11U);
+        CHECK(zombies.spawn(MobKind::Zombie, {0.5F, 0.0F, 0.5F}));
+        float total = 0.0F;
+        for (int i = 0; i < 20; ++i) total += zombies.update(0.05F, {1.2F, 0.0F, 0.5F}, true, flat);
+        CHECK(total == 3.0F);
+        for (int i = 0; i < 20; ++i) total += zombies.update(0.05F, {1.2F, 0.0F, 0.5F}, true, flat);
+        CHECK(total == 6.0F);
+
+        // When the player cannot be hurt the zombie does not bite.
+        Mobs peaceful(11U);
+        CHECK(peaceful.spawn(MobKind::Zombie, {0.5F, 0.0F, 0.5F}));
+        float none = 0.0F;
+        for (int i = 0; i < 40; ++i) none += peaceful.update(0.05F, {1.2F, 0.0F, 0.5F}, false, flat);
+        CHECK(none == 0.0F);
+
+        // Hits: damage, knockback, immunity and death.
+        Mobs fight(3U);
+        CHECK(fight.spawn(MobKind::Pig, {0.5F, 0.0F, 0.5F}));
+        (void)fight.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);   // settle on the floor
+        CHECK(!fight.hit(0, 4.0F, {0.0F, 0.0F, 0.5F}));
+        CHECK(fight.mobs()[0].health == 6.0F);
+        CHECK(!fight.hit(0, 3.0F, {0.0F, 0.0F, 0.5F}));                   // weaker hit inside immunity: ignored
+        CHECK(fight.mobs()[0].health == 6.0F);
+        CHECK(!fight.hit(0, 6.0F, {0.0F, 0.0F, 0.5F}));                   // stronger: only the difference counts
+        CHECK(fight.mobs()[0].health == 4.0F);
+        for (int i = 0; i < 5; ++i) (void)fight.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);
+        CHECK(fight.mobs()[0].position.x > 0.6F);                         // pushed away from the attacker
+        for (int i = 0; i < 20; ++i) (void)fight.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);   // immunity over
+        CHECK(fight.hit(0, 10.0F, {0.0F, 0.0F, 0.5F}));
+        const std::vector<MobDeath> deaths = fight.take_dead();
+        CHECK(deaths.size() == 1 && deaths[0].kind == MobKind::Pig);
+        CHECK(fight.size() == 0);
+
+        // Ray against mobs: nearest wins, range and direction respected.
+        Mobs rays(5U);
+        CHECK(rays.spawn(MobKind::Pig, {5.5F, 0.0F, 0.5F}));
+        CHECK(rays.spawn(MobKind::Pig, {3.5F, 0.0F, 0.5F}));
+        const Vec3 eye{0.5F, 0.5F, 0.5F};
+        CHECK(!rays.raycast(eye, {1.0F, 0.0F, 0.0F}, 1.0F).hit);
+        const MobHit near_hit = rays.raycast(eye, {1.0F, 0.0F, 0.0F}, 6.0F);
+        CHECK(near_hit.hit && near_hit.index == 1 && std::fabs(near_hit.distance - 2.5F) < 1e-4F);
+        CHECK(!rays.raycast(eye, {-1.0F, 0.0F, 0.0F}, 6.0F).hit);
+        CHECK(!rays.raycast(eye, {0.0F, 0.0F, 1.0F}, 6.0F).hit);
+
+        // Far mobs go away, the cap holds.
+        rays.despawn_far({0.0F, 0.0F, 0.0F}, 4.0F);
+        CHECK(rays.size() == 1 && rays.mobs()[0].position.x < 4.0F);
+        Mobs crowd(9U);
+        for (std::size_t i = 0; i < Mobs::kMaxMobs; ++i) CHECK(crowd.spawn(MobKind::Pig, {0.0F, 0.0F, 0.0F}));
+        CHECK(!crowd.spawn(MobKind::Pig, {0.0F, 0.0F, 0.0F}));
+        crowd.remove_kind(MobKind::Pig);
+        CHECK(crowd.size() == 0);
+
+        // A pig dropped into water floats up and stays near the surface.
+        const auto pool = [](int, int y, int) {
+            if (y < -2) return MobCell::Solid;
+            return y < 0 ? MobCell::Liquid : MobCell::Open;
+        };
+        Mobs swimmers(13U);
+        CHECK(swimmers.spawn(MobKind::Pig, {0.5F, -1.5F, 0.5F}));
+        for (int i = 0; i < 100; ++i) (void)swimmers.update(0.05F, {100.0F, 0.0F, 100.0F}, true, pool);
+        CHECK(swimmers.mobs()[0].position.y > -0.6F && swimmers.mobs()[0].position.y < 0.1F);
+
+        // A zombie walks up a one block step by jumping.
+        const auto step = [](int x, int y, int) {
+            if (y < 0) return MobCell::Solid;
+            return (x >= 2 && y == 0) ? MobCell::Solid : MobCell::Open;
+        };
+        Mobs climbers(17U);
+        CHECK(climbers.spawn(MobKind::Zombie, {0.5F, 0.0F, 0.5F}));
+        for (int i = 0; i < 80; ++i) (void)climbers.update(0.05F, {5.5F, 1.0F, 0.5F}, true, step);
+        CHECK(climbers.mobs()[0].position.x > 4.0F);
+        CHECK(climbers.mobs()[0].position.y > 0.9F);
     }
 
     std::cout << "gameplay tests passed\n";
