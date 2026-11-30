@@ -5,6 +5,7 @@
 #include "mobs.hpp"
 #include "projectiles.hpp"
 #include "font.hpp"
+#include "furnace.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
 #include "png.hpp"
@@ -827,6 +828,127 @@ int main() {
         grid[3] = plank; grid[4] = plank; grid[5] = plank;
         grid[7] = plank;
         CHECK(book.match(grid).item == find_item_by_key("shield")->id);
+    }
+
+    // Furnace: fuel, recipes, cooking state.
+    {
+        auto slot_of = [](const char* key, int count = 1) {
+            const ItemInfo* info = find_item_by_key(key);
+            CHECK(info != nullptr);
+            return make_item_slot(info->id, count);
+        };
+        auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3F; };
+
+        CHECK(near(fuel_seconds(slot_of("coal")), 80.0F));
+        CHECK(near(fuel_seconds(slot_of("charcoal")), 80.0F));
+        CHECK(near(fuel_seconds(slot_of("stick")), 5.0F));
+        CHECK(near(fuel_seconds(slot_of("wooden_pickaxe")), 10.0F));
+        CHECK(fuel_seconds(slot_of("iron_pickaxe")) == 0.0F);
+        CHECK(near(fuel_seconds(make_block_slot(Block::Planks, 1)), 15.0F));
+        CHECK(near(fuel_seconds(make_block_slot(Block::Wood, 1)), 15.0F));
+        CHECK(fuel_seconds(make_block_slot(Block::Stone, 1)) == 0.0F);
+        CHECK(fuel_seconds(BlockSlot{}) == 0.0F);
+
+        CHECK(smelting_result(slot_of("raw_iron")).item == find_item_by_key("iron_ingot")->id);
+        CHECK(smelting_result(make_block_slot(Block::IronOre, 1)).item == find_item_by_key("iron_ingot")->id);
+        CHECK(smelting_result(make_block_slot(Block::Cobblestone, 1)).block == Block::Stone);
+        CHECK(smelting_result(make_block_slot(Block::Wood, 1)).item == find_item_by_key("charcoal")->id);
+        CHECK(smelting_result(slot_of("potato")).item == find_item_by_key("baked_potato")->id);
+        for (const char* raw : {"beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon"}) {
+            const BlockSlot cooked = smelting_result(slot_of(raw));
+            CHECK(!cooked.empty());
+            CHECK(cooked.item == find_item_by_key(std::string("cooked_") + raw)->id);
+        }
+        CHECK(smelting_result(make_block_slot(Block::Dirt, 1)).empty());
+        CHECK(smelting_result(slot_of("stick")).empty());
+        CHECK(smelting_result(BlockSlot{}).empty());
+
+        // Three raw iron on one coal: one item per 10 seconds, the coal keeps burning.
+        FurnaceState f;
+        f.input = slot_of("raw_iron", 3);
+        f.fuel = slot_of("coal", 1);
+        CHECK(f.can_smelt() && !f.burning());
+        f.update(5.0F);
+        CHECK(f.burning() && f.fuel.empty());
+        CHECK(near(f.burn_left, 75.0F) && near(f.burn_total, 80.0F) && near(f.progress, 5.0F));
+        CHECK(f.output.empty() && f.input.count == 3);
+        CHECK(near(f.cook_fraction(), 0.5F) && near(f.burn_fraction(), 75.0F / 80.0F));
+        f.update(5.0F);
+        CHECK(f.output.count == 1 && f.input.count == 2 && near(f.burn_left, 70.0F) && f.progress == 0.0F);
+        f.update(20.0F);
+        CHECK(f.output.count == 3 && f.input.empty() && near(f.burn_left, 50.0F));
+        CHECK(f.output.item == find_item_by_key("iron_ingot")->id);
+        f.update(100.0F);
+        CHECK(!f.burning() && f.burn_left == 0.0F);
+
+        // One long step equals many short ones.
+        FurnaceState a;
+        FurnaceState b;
+        a.input = b.input = slot_of("beef", 4);
+        a.fuel = b.fuel = slot_of("coal", 1);
+        a.update(25.0F);
+        for (int i = 0; i < 250; ++i) b.update(0.1F);
+        CHECK(a.output.count == 2 && b.output.count == 2);
+        CHECK(a.input.count == b.input.count && near(a.progress, b.progress) && near(a.burn_left, b.burn_left));
+
+        // No fuel: nothing cooks, progress runs back at double speed.
+        FurnaceState c;
+        c.input = slot_of("raw_iron", 1);
+        c.update(5.0F);
+        CHECK(!c.burning() && c.progress == 0.0F && c.output.empty());
+        c.fuel = slot_of("stick", 1);
+        c.update(5.0F);
+        CHECK(near(c.progress, 5.0F) && !c.burning() && c.fuel.empty());
+        c.update(2.0F);
+        CHECK(near(c.progress, 1.0F));
+        c.update(10.0F);
+        CHECK(c.progress == 0.0F && c.output.empty() && c.input.count == 1);
+
+        // A different or full output blocks smelting and spares the fuel.
+        FurnaceState d;
+        d.input = slot_of("raw_iron", 1);
+        d.fuel = slot_of("coal", 1);
+        d.output = slot_of("cooked_beef", 1);
+        CHECK(!d.can_smelt());
+        d.update(20.0F);
+        CHECK(d.fuel.count == 1 && d.input.count == 1 && !d.burning());
+        d.output = slot_of("iron_ingot", 64);
+        CHECK(!d.can_smelt());
+        d.update(20.0F);
+        CHECK(d.fuel.count == 1 && d.input.count == 1 && d.output.count == 64);
+
+        // Output with room for exactly one more: the second item waits.
+        FurnaceState e;
+        e.input = slot_of("raw_iron", 2);
+        e.fuel = slot_of("coal", 1);
+        e.output = slot_of("iron_ingot", 63);
+        e.update(30.0F);
+        CHECK(e.output.count == 64 && e.input.count == 1 && !e.can_smelt());
+
+        // Blocks burn too: a log smelts to charcoal on planks.
+        FurnaceState g;
+        g.input = make_block_slot(Block::Wood, 1);
+        g.fuel = make_block_slot(Block::Planks, 2);
+        g.update(10.0F);
+        CHECK(g.output.item == find_item_by_key("charcoal")->id && g.output.count == 1);
+        CHECK(g.input.empty() && g.fuel.count == 1 && near(g.burn_left, 5.0F));
+
+        // The world's furnaces: found by position, idle ones vanish, breaking returns the contents.
+        Furnaces all;
+        CHECK(all.find(1, 2, 3) == nullptr);
+        all.at(1, 2, 3).input = slot_of("raw_iron", 2);
+        all.at(1, 2, 3).output = slot_of("iron_ingot", 5);
+        all.at(9, 9, 9);
+        CHECK(all.size() == 2);
+        all.update(0.05F);
+        CHECK(all.size() == 1 && all.find(9, 9, 9) == nullptr && all.find(1, 2, 3) != nullptr);
+        all.at(1, 2, 3).fuel = slot_of("coal", 1);
+        all.update(0.1F);
+        CHECK(all.find(1, 2, 3)->burning());
+        const std::vector<BlockSlot> back = all.remove(1, 2, 3);
+        CHECK(back.size() == 2 && all.size() == 0);
+        CHECK(back[0].count == 2 && back[1].count == 5);
+        CHECK(all.remove(1, 2, 3).empty());
     }
 
     std::cout << "gameplay tests passed\n";
