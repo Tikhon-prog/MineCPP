@@ -142,6 +142,9 @@ private:
     [[nodiscard]] Vec3 eye_position() const;
     [[nodiscard]] Vec3 look_direction() const;
     [[nodiscard]] bool raycast(BlockPos& hit, BlockPos& previous) const;
+    [[nodiscard]] bool raycast_liquid(BlockPos& hit) const;   // first block that is not air, water included
+    void use_held_on_block(const GameModeRules& rules);       // axe, hoe, shovel, buckets
+    void exchange_held(const char* item_key);                 // one held item becomes another
     [[nodiscard]] bool block_overlaps_player(BlockPos position) const;
     [[nodiscard]] bool move_axis(int axis, float delta, bool no_clip, bool edge_guard);
 

@@ -20,6 +20,7 @@
 #include "png_write.hpp"
 #include "texture_atlas.hpp"
 #include "tiles.hpp"
+#include "tool_use.hpp"
 
 #include <algorithm>
 #include <array>
@@ -799,6 +800,65 @@ bool Game::raycast(BlockPos& hit, BlockPos& previous) const {
     return false;
 }
 
+bool Game::raycast_liquid(BlockPos& hit) const {
+    const Vec3 origin = eye_position();
+    const Vec3 direction = look_direction();
+    for (float distance = 0.05F; distance <= kReach; distance += 0.05F) {
+        const Vec3 point = origin + direction * distance;
+        const BlockPos cell{floor_to_int(point.x), floor_to_int(point.y), floor_to_int(point.z)};
+        if (world_.get_block(cell.x, cell.y, cell.z) != Block::Air) {
+            hit = cell;
+            return true;
+        }
+    }
+    return false;
+}
+
+// One held item turns into another (an empty bucket into a full one and back); the rest of the
+// stack stays. What does not fit in the hand goes to the inventory, then onto the ground.
+void Game::exchange_held(const char* item_key) {
+    const ItemInfo* next = find_item_by_key(item_key);
+    if (next == nullptr) return;
+    (void)inventory_.take_one(selected_slot_);
+    const BlockSlot made = make_item_slot(next->id, 1);
+    if (inventory_.at(selected_slot_).empty()) inventory_.set_slot(selected_slot_, made);
+    else if (inventory_.add_slot(made) > 0) item_entities_.spawn_thrown(made, eye_position(), look_direction());
+}
+
+// Right click with a tool or bucket: strip a log, till or flatten ground, pick up or pour water.
+void Game::use_held_on_block(const GameModeRules& rules) {
+    const ItemInfo* item = held_item();
+    if (item == nullptr) return;
+    auto wear = [&]() {
+        if (rules.infinite_blocks || item->durability <= 0) return;
+        const std::string name = item->name;
+        if (inventory_.wear(selected_slot_, 1)) show_notice("Your " + name + " broke");
+    };
+    if (item->tool == ToolKind::Axe || item->tool == ToolKind::Hoe || item->tool == ToolKind::Shovel) {
+        if (!has_target_) return;
+        const Block target = world_.get_block(target_.x, target_.y, target_.z);
+        const Block above = world_.get_block(target_.x, target_.y + 1, target_.z);
+        const std::optional<Block> result = tool_use_result(item->tool, target, above);
+        if (result.has_value() && world_.set_block(target_.x, target_.y, target_.z, *result)) wear();
+        return;
+    }
+    BlockPos seen;
+    const Block looked_at = raycast_liquid(seen) ? world_.get_block(seen.x, seen.y, seen.z) : Block::Air;
+    const Block in_front = has_target_ ? world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z) : Block::Stone;
+    switch (bucket_action(*item, looked_at, in_front)) {
+        case BucketAction::Fill:
+            if (world_.set_block(seen.x, seen.y, seen.z, Block::Air)) exchange_held("water_bucket");
+            break;
+        case BucketAction::Empty:
+            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, Block::Water) &&
+                !rules.infinite_blocks) {
+                exchange_held("bucket");
+            }
+            break;
+        case BucketAction::None: break;
+    }
+}
+
 bool Game::block_overlaps_player(BlockPos position) const {
     return inside_player_aabb(player_.position, position);
 }
@@ -918,6 +978,9 @@ void Game::handle_block_interaction(float delta_time) {
             else if (inventory_.add_slot(old) > 0) show_notice("Inventory full");
         }
     }
+
+    // Tools and buckets work on blocks instead of placing one.
+    if (right && !previous_right_ && rules.can_place) use_held_on_block(rules);
 
     // Placing the block in the selected slot.
     if (right && !previous_right_ && has_target_ && rules.can_place) {

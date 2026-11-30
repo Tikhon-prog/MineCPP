@@ -11,6 +11,7 @@
 #include "png.hpp"
 #include "png_write.hpp"
 #include "survival.hpp"
+#include "tool_use.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -949,6 +950,44 @@ int main() {
         CHECK(back.size() == 2 && all.size() == 0);
         CHECK(back[0].count == 2 && back[1].count == 5);
         CHECK(all.remove(1, 2, 3).empty());
+    }
+
+    // Tools and buckets on blocks.
+    {
+        CHECK(tool_use_result(ToolKind::Axe, Block::Wood, Block::Air) == Block::StrippedLog);
+        CHECK(tool_use_result(ToolKind::Axe, Block::Wood, Block::Stone) == Block::StrippedLog);   // logs do not need air above
+        CHECK(!tool_use_result(ToolKind::Axe, Block::Stone, Block::Air).has_value());
+        CHECK(!tool_use_result(ToolKind::Axe, Block::Planks, Block::Air).has_value());
+        CHECK(!tool_use_result(ToolKind::Axe, Block::StrippedLog, Block::Air).has_value());
+
+        for (const Block ground : {Block::Grass, Block::Dirt, Block::DirtPath}) {
+            CHECK(tool_use_result(ToolKind::Hoe, ground, Block::Air) == Block::Farmland);
+            CHECK(!tool_use_result(ToolKind::Hoe, ground, Block::Stone).has_value());
+            CHECK(!tool_use_result(ToolKind::Hoe, ground, Block::Leaves).has_value());
+        }
+        CHECK(!tool_use_result(ToolKind::Hoe, Block::Sand, Block::Air).has_value());
+        CHECK(!tool_use_result(ToolKind::Hoe, Block::Farmland, Block::Air).has_value());
+
+        CHECK(tool_use_result(ToolKind::Shovel, Block::Grass, Block::Air) == Block::DirtPath);
+        CHECK(!tool_use_result(ToolKind::Shovel, Block::Grass, Block::Wood).has_value());
+        CHECK(!tool_use_result(ToolKind::Shovel, Block::Dirt, Block::Air).has_value());
+
+        for (const ToolKind other : {ToolKind::None, ToolKind::Sword, ToolKind::Pickaxe, ToolKind::Shears}) {
+            CHECK(!tool_use_result(other, Block::Wood, Block::Air).has_value());
+            CHECK(!tool_use_result(other, Block::Grass, Block::Air).has_value());
+        }
+
+        const ItemInfo* bucket = find_item_by_key("bucket");
+        const ItemInfo* water_bucket = find_item_by_key("water_bucket");
+        const ItemInfo* stick = find_item_by_key("stick");
+        CHECK(bucket != nullptr && water_bucket != nullptr && stick != nullptr);
+        CHECK(bucket_action(*bucket, Block::Water, Block::Air) == BucketAction::Fill);
+        CHECK(bucket_action(*bucket, Block::Stone, Block::Air) == BucketAction::None);
+        CHECK(bucket_action(*bucket, Block::Air, Block::Air) == BucketAction::None);
+        CHECK(bucket_action(*water_bucket, Block::Stone, Block::Air) == BucketAction::Empty);
+        CHECK(bucket_action(*water_bucket, Block::Stone, Block::Water) == BucketAction::None);   // already wet
+        CHECK(bucket_action(*water_bucket, Block::Water, Block::Water) == BucketAction::None);
+        CHECK(bucket_action(*stick, Block::Water, Block::Air) == BucketAction::None);
     }
 
     std::cout << "gameplay tests passed\n";
