@@ -9,6 +9,7 @@
 #include "math.hpp"
 #include "menu_layout.hpp"
 #include "mobs.hpp"
+#include "projectiles.hpp"
 #include "pause_menu.hpp"
 #include "settings.hpp"
 #include "survival.hpp"
@@ -73,6 +74,16 @@ private:
     void draw_player_model() const;
     void draw_item_entities() const;
     void draw_mobs() const;
+    void draw_projectiles() const;
+    void update_projectiles(float delta_time);
+    void update_item_use(float delta_time, bool right_held, bool right_pressed);
+    void launch_projectile(ProjectileKind kind, float speed, float damage, const BlockSlot& payload);
+    void teleport_player(const Vec3& target);
+    bool take_arrow();
+    [[nodiscard]] bool has_arrow() const;
+    [[nodiscard]] BlockSlot arrow_payload() const;
+    [[nodiscard]] bool shield_covers_zombie() const;
+    bool use_totem();
     void update_mobs(float delta_time);
     void try_spawn_mob(bool allow_hostile);
     bool attack_mob();
@@ -156,6 +167,13 @@ private:
     CraftingBook crafting_ = CraftingBook::vanilla();
     ItemEntities item_entities_;
     Mobs mobs_;
+    Projectiles projectiles_;
+    int use_item_ = 0;            // item being charged (bow, crossbow, trident)
+    float use_charge_ = 0.0F;     // seconds the button has been held
+    float use_progress_ = 0.0F;   // 0..1 for the HUD bar
+    bool use_latched_ = false;    // crossbow loaded: wait for the button to be released
+    float throw_cooldown_ = 0.0F;
+    bool blocking_ = false;       // shield raised
     MobHit mob_target_;
     float mob_spawn_timer_ = 3.0F;
     float attack_charge_ = 1.0F;

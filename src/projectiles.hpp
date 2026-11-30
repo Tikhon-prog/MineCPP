@@ -57,6 +57,7 @@ struct Projectile {
     float age = 0.0F;
     bool stuck = false;
     bool dead = false;
+    Vec3 facing{1.0F, 0.0F, 0.0F};   // unit vector it points along (kept once it is stuck)
     BlockSlot payload;        // what the player gets back when picking it up (empty = nothing)
 };
 
@@ -76,6 +77,7 @@ public:
     void launch(const Projectile& projectile) {
         if (items_.size() >= kMaxProjectiles) items_.erase(items_.begin());
         items_.push_back(projectile);
+        if (length(projectile.velocity) > 1e-6F) items_.back().facing = normalized(projectile.velocity);
     }
 
     template <typename SolidFn, typename MobFn>
@@ -99,6 +101,7 @@ public:
             const float distance = length(move);
             if (distance < 1e-6F) continue;
             const Vec3 direction = move * (1.0F / distance);
+            p.facing = direction;
             const int steps = std::max(1, static_cast<int>(std::ceil(distance / 0.25F)));
             const float step_length = distance / static_cast<float>(steps);
             for (int i = 0; i < steps && !p.dead && !p.stuck; ++i) {

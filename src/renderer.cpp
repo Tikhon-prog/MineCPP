@@ -720,7 +720,7 @@ void Game::update_vitals(float delta_time) {
     vitals_.tick_regeneration(delta_time);
     if (taken > 0.0F) damage_flash_ = 0.6F;
     damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
-    if (vitals_.dead()) {
+    if (vitals_.dead() && !use_totem()) {
         respawn();
         show_notice("You died! Respawned at the start");
     }
@@ -838,6 +838,7 @@ void Game::handle_block_interaction(float delta_time) {
     }
 
     update_eating(delta_time, right);
+    update_item_use(delta_time, right, right && !previous_right_);
 
     // Right click with armor in hand puts it on (swapping what is worn).
     if (right && !previous_right_ && rules.uses_health && ArmorSet::slot_for(inventory_.at(selected_slot_)) >= 0) {
@@ -1201,6 +1202,7 @@ void Game::update(float delta_time) {
     update_vitals(delta_time);
     update_item_entities(delta_time);
     update_mobs(delta_time);
+    update_projectiles(delta_time);
     update_target();
     if (screen_ == Screen::None) {
         handle_block_interaction(delta_time);
@@ -1208,6 +1210,9 @@ void Game::update(float delta_time) {
         has_target_ = false;
         mining_active_ = false;
         mining_progress_ = 0.0F;
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        blocking_ = false;
     }
 }
 
@@ -1317,6 +1322,208 @@ void Game::try_spawn_mob(bool allow_hostile) {
     }
 }
 
+// Uses up one arrow (free in creative). False when there is none.
+bool Game::take_arrow() {
+    if (rules_for(mode_).infinite_blocks) return true;
+    const ItemInfo* arrow = find_item_by_key("arrow");
+    if (arrow == nullptr) return false;
+    const int slot = inventory_.find_item(arrow->id);
+    return slot >= 0 && inventory_.take_one(slot);
+}
+
+bool Game::has_arrow() const {
+    if (rules_for(mode_).infinite_blocks) return true;
+    const ItemInfo* arrow = find_item_by_key("arrow");
+    return arrow != nullptr && inventory_.find_item(arrow->id) >= 0;
+}
+
+BlockSlot Game::arrow_payload() const {
+    const ItemInfo* arrow = find_item_by_key("arrow");
+    return arrow != nullptr ? make_item_slot(arrow->id, 1) : BlockSlot{};
+}
+
+// Starts a projectile at the eyes along the look direction. What the player
+// gets back when picking it up is `payload` (nothing in creative).
+void Game::launch_projectile(ProjectileKind kind, float speed, float damage, const BlockSlot& payload) {
+    const Vec3 direction = look_direction();
+    Projectile p;
+    p.kind = kind;
+    p.position = eye_position() + direction * 0.4F + Vec3{0.0F, -0.1F, 0.0F};
+    p.velocity = direction * speed;
+    p.damage = damage;
+    p.payload = rules_for(mode_).infinite_blocks ? BlockSlot{} : payload;
+    projectiles_.launch(p);
+}
+
+// Ender pearl: the player appears where it landed, a bit shifted when that spot is cramped.
+void Game::teleport_player(const Vec3& target) {
+    static constexpr float kOffsets[][3] = {
+        {0.0F, 0.0F, 0.0F},  {0.0F, 0.5F, 0.0F},  {0.0F, 1.0F, 0.0F},  {0.4F, 0.0F, 0.0F},  {-0.4F, 0.0F, 0.0F},
+        {0.0F, 0.0F, 0.4F},  {0.0F, 0.0F, -0.4F}, {0.4F, 0.5F, 0.0F},  {-0.4F, 0.5F, 0.0F}, {0.0F, 0.5F, 0.4F},
+        {0.0F, 0.5F, -0.4F}, {0.0F, 1.5F, 0.0F},  {0.0F, 2.0F, 0.0F},
+    };
+    for (const auto& offset : kOffsets) {
+        const Vec3 spot{target.x + offset[0], target.y + offset[1], target.z + offset[2]};
+        if (collides(spot)) continue;
+        player_.position = spot;
+        player_.vertical_velocity = 0.0F;
+        player_.grounded = false;
+        fall_ = FallTracker{};
+        last_position_ = spot;
+        const GameModeRules rules = rules_for(mode_);
+        if (rules.uses_health && !rules.invulnerable && vitals_.damage(5.0F) > 0.0F) damage_flash_ = 0.6F;
+        return;
+    }
+    show_notice("The ender pearl fizzled");
+}
+
+// A shield held up covers bites from zombies in front of the player.
+bool Game::shield_covers_zombie() const {
+    if (!blocking_) return false;
+    const Vec3 look = look_direction();
+    const float look_length = std::sqrt(look.x * look.x + look.z * look.z);
+    if (look_length < 0.001F) return false;
+    for (const Mob& m : mobs_.mobs()) {
+        if (m.kind != MobKind::Zombie || m.dead()) continue;
+        const float dx = m.position.x - player_.position.x;
+        const float dz = m.position.z - player_.position.z;
+        const float distance = std::sqrt(dx * dx + dz * dz);
+        if (distance > kZombieReach + 0.7F || distance < 0.001F) continue;
+        if ((dx * look.x + dz * look.z) / (distance * look_length) > 0.0F) return true;
+    }
+    return false;
+}
+
+// A totem of undying anywhere in the hotbar saves you once: half a heart and regeneration.
+bool Game::use_totem() {
+    const ItemInfo* totem = find_item_by_key("totem_of_undying");
+    if (totem == nullptr) return false;
+    for (int slot = 0; slot < BlockInventory::kHotbarSlots; ++slot) {
+        const BlockSlot& s = inventory_.at(slot);
+        if (s.empty() || s.item != totem->id) continue;
+        (void)inventory_.take_one(slot);
+        vitals_.health = 1.0F;
+        vitals_.air = kMaxAirSeconds;
+        vitals_.drown_timer = 0.0F;
+        vitals_.add_regeneration(40.0F);
+        show_notice("The Totem of Undying saved you");
+        return true;
+    }
+    return false;
+}
+
+// Right mouse button with the held item: throwing snowballs, eggs and ender
+// pearls, drawing a bow, loading and firing a crossbow, throwing a trident,
+// raising a shield.
+void Game::update_item_use(float delta_time, bool right_held, bool right_pressed) {
+    const GameModeRules rules = rules_for(mode_);
+    throw_cooldown_ = std::max(0.0F, throw_cooldown_ - delta_time);
+    const ItemInfo* info = mode_ == GameMode::Spectator ? nullptr : held_item();
+    blocking_ = false;
+    if (info == nullptr) {
+        use_item_ = 0;
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        use_latched_ = false;
+        return;
+    }
+    const std::string key = info->key;
+    blocking_ = right_held && key == "shield";
+
+    // Thrown at once.
+    if (right_pressed && throw_cooldown_ <= 0.0F && (key == "snowball" || key == "egg" || key == "ender_pearl")) {
+        const ProjectileKind kind =
+            key == "snowball" ? ProjectileKind::Snowball : (key == "egg" ? ProjectileKind::Egg : ProjectileKind::EnderPearl);
+        launch_projectile(kind, 30.0F, 0.0F, BlockSlot{});
+        if (!rules.infinite_blocks) (void)inventory_.take_one(selected_slot_);
+        throw_cooldown_ = key == "ender_pearl" ? 1.0F : 0.25F;
+        return;
+    }
+
+    // A loaded crossbow fires at full power on the next click.
+    const BlockSlot held = inventory_.at(selected_slot_);
+    if (right_pressed && key == "crossbow" && held.charged) {
+        launch_projectile(ProjectileKind::Arrow, 63.0F, 9.0F, arrow_payload());
+        BlockSlot unloaded = held;
+        unloaded.charged = false;
+        inventory_.set_slot(selected_slot_, unloaded);
+        if (!rules.infinite_blocks && inventory_.wear(selected_slot_, 1)) show_notice("Your Crossbow broke");
+        use_latched_ = true;
+        return;
+    }
+
+    if (info->id != use_item_) {
+        use_item_ = info->id;
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        use_latched_ = false;
+    }
+    if (!right_held) {
+        // Letting go releases a drawn bow or a raised trident.
+        if (use_charge_ > 0.0F) {
+            const float power = bow_power(use_charge_);
+            if (key == "bow" && power >= 0.1F && take_arrow()) {
+                launch_projectile(ProjectileKind::Arrow, 60.0F * power, power >= 1.0F ? 9.0F : 6.0F * power, arrow_payload());
+                if (!rules.infinite_blocks && inventory_.wear(selected_slot_, 1)) show_notice("Your Bow broke");
+            } else if (key == "trident" && use_charge_ >= 0.5F) {
+                BlockSlot thrown = held;
+                thrown.count = 1;
+                launch_projectile(ProjectileKind::Trident, 50.0F, 8.0F, thrown);
+                if (!rules.infinite_blocks) inventory_.set_slot(selected_slot_, BlockSlot{});
+            }
+        }
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        use_latched_ = false;
+        return;
+    }
+
+    const bool crossbow_empty = key == "crossbow" && !held.charged;
+    const bool chargeable = key == "bow" || crossbow_empty || key == "trident";
+    const bool ready = chargeable && (key == "trident" || has_arrow());
+    if (!ready) {
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        return;
+    }
+    if (use_latched_) return;
+    use_charge_ += delta_time;
+    const float needed = key == "crossbow" ? 1.25F : (key == "trident" ? 0.5F : 1.0F);
+    use_progress_ = std::min(1.0F, use_charge_ / needed);
+    if (key == "crossbow" && use_charge_ >= needed && take_arrow()) {
+        BlockSlot loaded = held;
+        loaded.charged = true;
+        inventory_.set_slot(selected_slot_, loaded);
+        use_charge_ = 0.0F;
+        use_progress_ = 0.0F;
+        use_latched_ = true;
+    }
+}
+
+void Game::update_projectiles(float delta_time) {
+    const std::vector<ProjectileEvent> events = projectiles_.update(
+        delta_time,
+        [this](int x, int y, int z) {
+            if (!world_.is_chunk_loaded(x, z)) return true;
+            return is_solid(world_.get_block(x, y, z));
+        },
+        [this](const Vec3& from, const Vec3& direction, float length) { return mobs_.raycast(from, direction, length); });
+    for (const ProjectileEvent& e : events) {
+        if (e.kind == ProjectileKind::EnderPearl) {
+            teleport_player(e.position);
+            continue;
+        }
+        if (!e.hit_mob || e.mob_index < 0) continue;
+        const std::size_t index = static_cast<std::size_t>(e.mob_index);
+        const Vec3 from = e.position - e.direction;
+        if (e.damage > 0.0F) (void)mobs_.hit(index, e.damage, from, 0.8F);
+        else mobs_.push(index, from, 0.6F);
+    }
+    if (mode_ != GameMode::Spectator && !rules_for(mode_).infinite_blocks) {
+        (void)projectiles_.collect(player_.position, kPlayerHeight, inventory_);
+    }
+}
+
 void Game::update_mobs(float delta_time) {
     const GameModeRules rules = rules_for(mode_);
     const bool hostile = rules.uses_health && !rules.invulnerable;
@@ -1330,10 +1537,15 @@ void Game::update_mobs(float delta_time) {
         return is_liquid(block) ? MobCell::Liquid : MobCell::Open;
     });
     if (bite > 0.0F && hostile) {
-        const float taken = vitals_.damage(armor_.reduce(bite));
-        if (taken > 0.0F) {
-            damage_flash_ = 0.6F;
-            hunger_.add_exhaustion(0.1F);
+        if (shield_covers_zombie()) {
+            // The shield takes the bite and loses 1 + the damage in uses.
+            if (inventory_.wear(selected_slot_, 1 + static_cast<int>(bite))) show_notice("Your Shield broke");
+        } else {
+            const float taken = vitals_.damage(armor_.reduce(bite));
+            if (taken > 0.0F) {
+                damage_flash_ = 0.6F;
+                hunger_.add_exhaustion(0.1F);
+            }
         }
         // update_vitals (right after this) notices a death and respawns.
     }
@@ -1409,6 +1621,37 @@ void Game::draw_mobs() const {
             leg(0.0F, 0.125F, 0.75F, 0.125F, 0.75F, swing, tint(trousers));
             leg(0.0F, -0.125F, 0.75F, 0.125F, 0.75F, -swing, tint(trousers));
         }
+        glPopMatrix();
+    }
+    glColor3f(1.0F, 1.0F, 1.0F);
+    if (textured_) glEnable(GL_TEXTURE_2D);
+}
+
+void Game::draw_projectiles() const {
+    if (projectiles_.size() == 0) return;
+    glDisable(GL_TEXTURE_2D);
+    for (const Projectile& p : projectiles_.items()) {
+        glPushMatrix();
+        glTranslatef(p.position.x, p.position.y, p.position.z);
+        const Vec3 f = p.facing;
+        glRotatef(-std::atan2(f.z, f.x) * 57.2957795F, 0.0F, 1.0F, 0.0F);
+        glRotatef(std::asin(std::clamp(f.y, -1.0F, 1.0F)) * 57.2957795F, 0.0F, 0.0F, 1.0F);
+        glBegin(GL_QUADS);
+        switch (p.kind) {
+            case ProjectileKind::Arrow:
+                emit_box(0.0F, 0.0F, 0.0F, 0.30F, 0.02F, 0.02F, Color3{0.55F, 0.40F, 0.22F});
+                emit_box(0.32F, 0.0F, 0.0F, 0.05F, 0.035F, 0.035F, Color3{0.62F, 0.62F, 0.65F});
+                emit_box(-0.28F, 0.0F, 0.0F, 0.03F, 0.05F, 0.05F, Color3{0.92F, 0.92F, 0.92F});
+                break;
+            case ProjectileKind::Trident:
+                emit_box(0.0F, 0.0F, 0.0F, 0.45F, 0.025F, 0.025F, Color3{0.25F, 0.65F, 0.60F});
+                emit_box(0.48F, 0.0F, 0.0F, 0.06F, 0.09F, 0.025F, Color3{0.30F, 0.75F, 0.70F});
+                break;
+            case ProjectileKind::Snowball: emit_box(0.0F, 0.0F, 0.0F, 0.08F, 0.08F, 0.08F, Color3{0.96F, 0.97F, 1.0F}); break;
+            case ProjectileKind::Egg: emit_box(0.0F, 0.0F, 0.0F, 0.07F, 0.09F, 0.07F, Color3{0.85F, 0.75F, 0.58F}); break;
+            case ProjectileKind::EnderPearl: emit_box(0.0F, 0.0F, 0.0F, 0.10F, 0.10F, 0.10F, Color3{0.10F, 0.45F, 0.40F}); break;
+        }
+        glEnd();
         glPopMatrix();
     }
     glColor3f(1.0F, 1.0F, 1.0F);
@@ -1522,6 +1765,7 @@ void Game::render_world(const Vec3& eye, float yaw, float pitch, double aspect) 
 
     draw_item_entities();
     draw_mobs();
+    draw_projectiles();
     if (camera_ != Camera::FirstPerson) draw_player_model();
 
     if (has_target_) {
@@ -1621,6 +1865,10 @@ void Game::draw_hud() {
         gui_.text_centered(cx, cy + 16.0F,
                            std::string(stats.name) + " " + format_stat(std::max(0.0F, looked_at.health)) + "/" + format_stat(stats.max_health),
                            1.0F, 1.0F, 1.0F);
+    }
+    if (use_progress_ > 0.0F) {
+        gui_.rect(cx - 10.0F, cy + 19.0F, 20.0F, 2.0F, 0.15F, 0.15F, 0.15F, 0.8F);
+        gui_.rect(cx - 10.0F, cy + 19.0F, 20.0F * std::min(1.0F, use_progress_), 2.0F, 0.35F, 0.7F, 0.95F, 1.0F);
     }
     if (mining_progress_ > 0.0F) {
         gui_.rect(cx - 10.0F, cy + 9.0F, 20.0F, 2.0F, 0.15F, 0.15F, 0.15F, 0.8F);
