@@ -818,6 +818,11 @@ void Game::break_block(BlockPos position) {
     const Block block = world_.get_block(position.x, position.y, position.z);
     const ItemInfo* tool = held_item();
     if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
+    if (block == Block::Furnace) {
+        for (const BlockSlot& stack : furnaces_.remove(position.x, position.y, position.z)) {
+            item_entities_.spawn_block_drop(stack, position.x, position.y, position.z, ++drop_counter_ * 2654435761U);
+        }
+    }
     if (rules.infinite_blocks) return;
     hunger_.add_exhaustion(0.005F);
     const BlockSlot drop = block_drop(block, tool, mobs_.next_float());
@@ -887,6 +892,16 @@ void Game::handle_block_interaction(float delta_time) {
     } else {
         mining_active_ = false;
         mining_progress_ = 0.0F;
+    }
+
+    // Right click on a crafting table or furnace opens it; sneak to put a block against it instead.
+    if (right && !previous_right_ && has_target_ && !sneaking_ && mode_ != GameMode::Creative && mode_ != GameMode::Spectator &&
+        (target_block == Block::CraftingTable || target_block == Block::Furnace)) {
+        previous_left_ = left;
+        previous_right_ = right;
+        previous_middle_ = middle;
+        open_station(target_block == Block::Furnace ? Station::Furnace : Station::Crafting, target_);
+        return;
     }
 
     update_eating(delta_time, right);
@@ -1027,6 +1042,7 @@ void Game::close_inventory() {
         if (inventory_.add_slot(carried_) > 0) show_notice("Inventory full");
     }
     carried_ = BlockSlot{};
+    station_ = Station::None;
 }
 
 void Game::click_inventory_slot(int slot, bool right_click) {
@@ -1072,7 +1088,50 @@ void Game::click_inventory_slot(int slot, bool right_click) {
 
 // A crafting grid cell behaves like an inventory slot.
 void Game::click_craft_slot(int index, bool right_click) {
-    BlockSlot& cell = craft_grid_[static_cast<std::size_t>(index)];
+    click_cell(craft_grid_[static_cast<std::size_t>(index)], right_click);
+}
+
+// Furnace input (0) and fuel (1) work the same, but the fuel slot only takes fuel.
+void Game::click_furnace_slot(int which, bool right_click) {
+    FurnaceState& furnace = furnaces_.at(station_pos_.x, station_pos_.y, station_pos_.z);
+    if (which == 1 && !carried_.empty() && fuel_seconds(carried_) <= 0.0F) return;
+    click_cell(which == 0 ? furnace.input : furnace.fuel, right_click);
+}
+
+// Taking the smelted stack: needs an empty hand or the same item.
+void Game::click_furnace_output() {
+    FurnaceState& furnace = furnaces_.at(station_pos_.x, station_pos_.y, station_pos_.z);
+    if (furnace.output.empty()) return;
+    if (carried_.empty()) {
+        carried_ = furnace.output;
+        furnace.output = BlockSlot{};
+        return;
+    }
+    if (!carried_.same_kind(furnace.output) || carried_.damage != furnace.output.damage) return;
+    const int moved = std::min(furnace.output.count, carried_.stack_limit() - carried_.count);
+    carried_.count += moved;
+    furnace.output.count -= moved;
+    if (furnace.output.count <= 0) furnace.output = BlockSlot{};
+}
+
+void Game::open_station(Station station, BlockPos position) {
+    station_ = station;
+    station_pos_ = position;
+    set_screen(Screen::Inventory);
+}
+
+// Which cells of the 3x3 grid exist: 2x2 in the plain inventory, all nine at a table,
+// input (top middle) and fuel (bottom middle) at a furnace.
+bool Game::craft_cell_active(int index) const {
+    switch (station_) {
+        case Station::Crafting: return true;
+        case Station::Furnace: return index == 1 || index == 7;
+        case Station::None: break;
+    }
+    return index % 3 < 2 && index / 3 < 2;
+}
+
+void Game::click_cell(BlockSlot& cell, bool right_click) {
     const BlockSlot current = cell;
     auto same = [&]() { return !current.empty() && current.same_kind(carried_) && current.damage == carried_.damage; };
     if (!right_click) {
@@ -1158,13 +1217,18 @@ void Game::update_inventory_screen() {
     const int slot = slot_at(layout, cursor_x_, cursor_y_);
     const int armor_slot = armor_at(layout, cursor_x_, cursor_y_);
     const bool crafting = !creative && mode_ != GameMode::Spectator;
-    const int craft_slot = crafting ? craft_at(layout, cursor_x_, cursor_y_) : -1;
+    int craft_slot = crafting ? craft_at(layout, cursor_x_, cursor_y_) : -1;
+    if (craft_slot >= 0 && !craft_cell_active(craft_slot)) craft_slot = -1;
     const bool craft_result = crafting && layout.craft_out.contains(cursor_x_, cursor_y_);
     const int page_button = creative ? page_button_at(layout, cursor_x_, cursor_y_) : -1;
     if (craft_slot >= 0) {
-        click_craft_slot(craft_slot, right_click);
+        if (station_ == Station::Furnace) click_furnace_slot(craft_slot == 1 ? 0 : 1, right_click);
+        else click_craft_slot(craft_slot, right_click);
     } else if (craft_result) {
-        if (left_click) click_craft_output();
+        if (left_click) {
+            if (station_ == Station::Furnace) click_furnace_output();
+            else click_craft_output();
+        }
     } else if (armor_slot >= 0) {
         if (left_click) click_armor_slot(armor_slot);
     } else if (page_button >= 0) {
@@ -1253,6 +1317,7 @@ void Game::update(float delta_time) {
     update_player(delta_time, screen_ == Screen::None);
     update_vitals(delta_time);
     update_item_entities(delta_time);
+    furnaces_.update(delta_time);
     update_mobs(delta_time);
     update_projectiles(delta_time);
     update_target();
@@ -2187,7 +2252,12 @@ void Game::draw_inventory() {
     const InventoryLayout layout = layout_inventory(view_width, view_height);
     gui_.rect(layout.panel.x - 1.0F, layout.panel.y - 1.0F, layout.panel.w + 2.0F, layout.panel.h + 2.0F, 0.08F, 0.08F, 0.08F);
     gui_.rect(layout.panel, 0.77F, 0.77F, 0.77F);
-    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 6.0F, creative ? "CREATIVE" : "INVENTORY", 0.25F, 0.25F, 0.25F, 1.0F, false);
+    const bool grid_usable = !creative && mode_ != GameMode::Spectator;
+    const char* const title = creative ? "CREATIVE"
+                              : !grid_usable ? "INVENTORY"
+                              : station_ == Station::Crafting ? "CRAFTING TABLE"
+                              : station_ == Station::Furnace ? "FURNACE" : "CRAFTING";
+    gui_.text(layout.panel.x + 8.0F, layout.panel.y + 6.0F, title, 0.25F, 0.25F, 0.25F, 1.0F, false);
     gui_.text(layout.panel.x + 8.0F, layout.panel.y + 74.0F, "BACKPACK", 0.25F, 0.25F, 0.25F, 1.0F, false);
     gui_.text(layout.panel.x + 8.0F, layout.panel.y + 132.0F, "HOTBAR", 0.25F, 0.25F, 0.25F, 1.0F, false);
 
@@ -2237,17 +2307,36 @@ void Game::draw_inventory() {
     int hover_craft = -1;
     bool hover_result = false;
     BlockSlot craft_preview;
-    if (!creative && mode_ != GameMode::Spectator) {
+    const bool furnace_ui = grid_usable && station_ == Station::Furnace;
+    FurnaceState furnace_view;   // a copy, only read for drawing
+    if (furnace_ui) {
+        if (const FurnaceState* f = furnaces_.find(station_pos_.x, station_pos_.y, station_pos_.z)) furnace_view = *f;
+    }
+    auto furnace_slot = [&](int cell) -> const BlockSlot& { return cell == 1 ? furnace_view.input : furnace_view.fuel; };
+    if (grid_usable) {
         hover_craft = craft_at(layout, cursor_x_, cursor_y_);
+        if (hover_craft >= 0 && !craft_cell_active(hover_craft)) hover_craft = -1;
         hover_result = layout.craft_out.contains(cursor_x_, cursor_y_);
-        craft_preview = crafting_.match(craft_grid_);
-        gui_.text(layout.craft[0].x, layout.panel.y + 6.0F, "CRAFTING", 0.25F, 0.25F, 0.25F, 1.0F, false);
+        craft_preview = furnace_ui ? furnace_view.output : crafting_.match(craft_grid_);
         for (int i = 0; i < 9; ++i) {
+            if (!craft_cell_active(i)) continue;
             const GuiRect& r = layout.craft[static_cast<std::size_t>(i)];
             draw_cell(r, i == hover_craft);
-            draw_slot(craft_grid_[static_cast<std::size_t>(i)], r, true);
+            draw_slot(furnace_ui ? furnace_slot(i) : craft_grid_[static_cast<std::size_t>(i)], r, true);
         }
-        gui_.text(layout.craft_out.x - 20.0F, layout.craft_out.y + 4.0F, "=>", 0.25F, 0.25F, 0.25F, 1.0F, false);
+        if (furnace_ui) {
+            // Flame between input and fuel, progress bar towards the output.
+            const GuiRect& mid = layout.craft[4];
+            const float flame = furnace_view.burn_fraction();
+            gui_.rect(mid.x + 3.0F, mid.y + 2.0F, 10.0F, 12.0F, 0.35F, 0.35F, 0.35F);
+            gui_.rect(mid.x + 3.0F, mid.y + 2.0F + 12.0F * (1.0F - flame), 10.0F, 12.0F * flame, 1.0F, 0.55F, 0.1F);
+            const float bar_x = layout.craft[2].x + kSlotSize + 6.0F;
+            const float bar_y = layout.craft_out.y + 6.0F;
+            gui_.rect(bar_x, bar_y, 28.0F, 4.0F, 0.35F, 0.35F, 0.35F);
+            gui_.rect(bar_x, bar_y, 28.0F * furnace_view.cook_fraction(), 4.0F, 1.0F, 1.0F, 1.0F);
+        } else {
+            gui_.text(layout.craft_out.x - 20.0F, layout.craft_out.y + 4.0F, "=>", 0.25F, 0.25F, 0.25F, 1.0F, false);
+        }
         draw_cell(layout.craft_out, hover_result);
         draw_slot(craft_preview, layout.craft_out, true);
     }
@@ -2263,7 +2352,7 @@ void Game::draw_inventory() {
         if (hover_palette >= 0) hovered = palette_stack(palette_[static_cast<std::size_t>(first_entry + hover_palette)]);
         else if (hover_slot >= 0) hovered = inventory_.at(hover_slot);
         else if (hover_armor >= 0) hovered = armor_.at(hover_armor);
-        else if (hover_craft >= 0) hovered = craft_grid_[static_cast<std::size_t>(hover_craft)];
+        else if (hover_craft >= 0) hovered = furnace_ui ? furnace_slot(hover_craft) : craft_grid_[static_cast<std::size_t>(hover_craft)];
         else if (hover_result) hovered = craft_preview;
         if (!hovered.empty()) {
             std::vector<std::string> lines;

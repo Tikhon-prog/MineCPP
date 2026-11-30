@@ -6,6 +6,7 @@
 #include "item_data.hpp"
 #include "crafting.hpp"
 #include "elytra.hpp"
+#include "furnace.hpp"
 #include "item_entity.hpp"
 #include "math.hpp"
 #include "menu_layout.hpp"
@@ -49,6 +50,8 @@ private:
     };
 
     enum class Screen { None, Pause, Controls, Inventory };
+    // What the inventory screen is attached to: nothing (2x2 grid), a crafting table (3x3) or a furnace.
+    enum class Station { None, Crafting, Furnace };
     enum class Camera { FirstPerson, ThirdBack, ThirdFront };
     struct PaletteEntry {
         Block block = Block::Air;
@@ -113,7 +116,12 @@ private:
     void break_block(BlockPos position);
     void take_screenshot();
     void close_inventory();
+    void click_cell(BlockSlot& cell, bool right_click);
     void click_craft_slot(int index, bool right_click);
+    void click_furnace_slot(int which, bool right_click);   // 0 = input, 1 = fuel
+    void click_furnace_output();
+    void open_station(Station station, BlockPos position);
+    [[nodiscard]] bool craft_cell_active(int index) const;
     void click_craft_output();
     void click_inventory_slot(int slot, bool right_click);
     void click_armor_slot(int index);
@@ -166,6 +174,9 @@ private:
     float damage_flash_ = 0.0F;
     BlockSlot carried_;
     CraftGrid craft_grid_{};
+    Station station_ = Station::None;
+    BlockPos station_pos_{};
+    Furnaces furnaces_;
     CraftingBook crafting_ = CraftingBook::vanilla();
     ItemEntities item_entities_;
     Mobs mobs_;
