@@ -1,5 +1,6 @@
 #include "block_inventory.hpp"
 #include "crafting.hpp"
+#include "elytra.hpp"
 #include "item_entity.hpp"
 #include "mobs.hpp"
 #include "projectiles.hpp"
@@ -726,6 +727,38 @@ int main() {
         shoved.push(0, {0.0F, 0.0F, 0.5F}, 1.0F);
         for (int i = 0; i < 3; ++i) (void)shoved.update(0.05F, {100.0F, 0.0F, 100.0F}, true, flat);
         CHECK(shoved.mobs()[0].position.x > 0.6F && shoved.mobs()[0].health == 10.0F);
+    }
+
+    // Elytra flight and armor wear.
+    {
+        const Vec3 ahead{1.0F, 0.0F, 0.0F};
+        Vec3 v = elytra_tick({0.5F, 0.0F, 0.0F}, ahead);
+        CHECK(v.y < 0.0F && v.x > 0.0F);                       // level flight sinks slowly and keeps moving
+        const Vec3 up{0.70710678F, 0.70710678F, 0.0F};
+        v = elytra_tick({1.0F, 0.0F, 0.0F}, up);
+        CHECK(v.y > 0.0F);                                      // pulling up trades speed for height
+        const Vec3 down{0.0F, -1.0F, 0.0F};
+        v = Vec3{};
+        for (int i = 0; i < 500; ++i) v = elytra_tick(v, down);
+        CHECK(v.y < -3.8F && v.y > -4.0F);                      // terminal speed of a dive
+        ElytraFlight flight;
+        flight.velocity = {0.5F, 0.0F, 0.0F};
+        const Vec3 moved = flight.advance(0.05F, ahead);        // exactly one tick
+        CHECK(std::fabs(moved.x - flight.velocity.x) < 1e-5F);
+        CHECK(elytra_crash_damage(0.2F) == 0.0F && std::fabs(elytra_crash_damage(1.0F) - 7.0F) < 1e-5F);
+
+        ArmorSet armor;
+        const ItemInfo* iron_chest = find_item_by_key("iron_chestplate");
+        const ItemInfo* elytra = find_item_by_key("elytra");
+        CHECK(iron_chest != nullptr && elytra != nullptr && iron_chest->durability > 0);
+        (void)armor.equip(make_item_slot(iron_chest->id, 1));
+        CHECK(armor.wear_protective(5) == 0 && armor.at(1).damage == 5);
+        CHECK(armor.wear_protective(iron_chest->durability) == 1 && armor.at(1).empty());   // broke
+        CHECK(ArmorSet::slot_for(make_item_slot(elytra->id, 1)) == 1);                      // the elytra goes on the chest
+        (void)armor.equip(make_item_slot(elytra->id, 1));
+        CHECK(armor.wear_protective(100) == 0 && armor.at(1).damage == 0);                  // hits do not wear it
+        CHECK(!armor.wear_piece(1, 3) && armor.at(1).damage == 3);
+        CHECK(armor.wear_piece(1, 1000) && armor.at(1).empty());
     }
 
     std::cout << "gameplay tests passed\n";

@@ -241,6 +241,30 @@ public:
     // Damage after the worn armor.
     [[nodiscard]] float reduce(float damage) const { return damage_after_armor(damage, static_cast<float>(points()), toughness()); }
 
+    // Wears one piece by `uses`; the piece disappears when it breaks. True when it broke.
+    bool wear_piece(int index, int uses = 1) {
+        BlockSlot& piece = pieces_[static_cast<std::size_t>(std::clamp(index, 0, kPieces - 1))];
+        const ItemInfo* info = piece.info();
+        if (piece.empty() || info == nullptr || info->durability <= 0) return false;
+        piece.damage = worn_damage(piece.damage, uses);
+        if (is_broken(*info, piece.damage)) {
+            piece = BlockSlot{};
+            return true;
+        }
+        return false;
+    }
+
+    // Hits wear every piece that gives protection. Returns how many broke.
+    int wear_protective(int uses) {
+        int broken = 0;
+        for (int i = 0; i < kPieces; ++i) {
+            const ItemInfo* info = pieces_[static_cast<std::size_t>(i)].info();
+            if (info == nullptr || info->armor_points <= 0) continue;   // an elytra is not damaged by hits
+            if (wear_piece(i, uses)) ++broken;
+        }
+        return broken;
+    }
+
     void clear() { pieces_ = {}; }
 
 private:

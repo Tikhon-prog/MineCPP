@@ -596,6 +596,56 @@ bool Game::move_axis(int axis, float delta, bool no_clip, bool edge_guard) {
     return false;
 }
 
+// Elytra: Space in the air starts gliding; landing, water or taking the elytra
+// off ends it. Returns true while gliding (normal movement is skipped then).
+bool Game::update_glide(float delta_time, bool space_pressed) {
+    const GameModeRules rules = rules_for(mode_);
+    const BlockSlot& chest = armor_.at(1);
+    const ItemInfo* chest_info = chest.info();
+    const bool wearing = !chest.empty() && chest_info != nullptr && chest_info->key == "elytra";
+    const bool in_water = body_in_water();
+    if (gliding_ && (!wearing || player_.grounded || in_water || flying_ || mode_ == GameMode::Spectator)) gliding_ = false;
+    if (!gliding_) {
+        const bool can_start = space_pressed && wearing && !player_.grounded && !flying_ && !in_water &&
+                               mode_ != GameMode::Spectator && player_.vertical_velocity < 0.0F;
+        if (!can_start) return false;
+        gliding_ = true;
+        glide_ = ElytraFlight{};
+        glide_.velocity = Vec3{0.0F, player_.vertical_velocity / 20.0F, 0.0F};
+        glide_wear_ = 0.0F;
+    }
+    sneaking_ = false;
+    sprinting_ = false;
+    const Vec3 step = glide_.advance(delta_time, look_direction());
+    const float speed = glide_.horizontal_speed();
+    const bool blocked_x = move_axis(0, step.x, false, false);
+    const bool blocked_z = move_axis(2, step.z, false, false);
+    const bool blocked_y = move_axis(1, step.y, false, false);
+    if (blocked_y) {
+        if (step.y < 0.0F) {
+            player_.grounded = true;
+            gliding_ = false;
+        }
+        glide_.velocity.y = 0.0F;
+    }
+    if (blocked_x || blocked_z) {
+        // Flying into a wall hurts: speed (blocks per tick) * 10 - 3.
+        const float crash = elytra_crash_damage(speed);
+        if (crash > 0.0F && rules.uses_health && !rules.invulnerable && vitals_.damage(crash) > 0.0F) damage_flash_ = 0.6F;
+        if (blocked_x) glide_.velocity.x = 0.0F;
+        if (blocked_z) glide_.velocity.z = 0.0F;
+    }
+    player_.vertical_velocity = glide_.velocity.y * 20.0F;
+    // The elytra loses one use per second of flight.
+    glide_wear_ += delta_time;
+    if (glide_wear_ >= 1.0F) {
+        glide_wear_ -= 1.0F;
+        if (rules.uses_health && armor_.wear_piece(1, 1)) show_notice("Your Elytra broke");
+    }
+    if (player_.position.y < -16.0F && rules.uses_health) (void)vitals_.damage(kMaxHealth);
+    return true;
+}
+
 void Game::update_player(float delta_time, bool input) {
     const GameModeRules rules = rules_for(mode_);
     auto key = [&](int k) { return input && glfwGetKey(window_, k) == GLFW_PRESS; };
@@ -603,6 +653,7 @@ void Game::update_player(float delta_time, bool input) {
 
     // Double-tap space toggles flying where allowed; spectators always fly.
     const bool space = key(GLFW_KEY_SPACE);
+    const bool space_pressed = space && !space_down_;
     if (space && !space_down_) {
         if (rules.can_fly && mode_ != GameMode::Spectator && now - last_space_press_ < 0.3) {
             flying_ = !flying_;
@@ -614,6 +665,7 @@ void Game::update_player(float delta_time, bool input) {
     space_down_ = space;
     if (mode_ == GameMode::Spectator) flying_ = true;
     else if (!rules.can_fly) flying_ = false;
+    if (update_glide(delta_time, space_pressed)) return;
 
     // Sprint with Ctrl, or by double-tapping W.
     const bool forward_key = key(GLFW_KEY_W);
@@ -697,7 +749,7 @@ void Game::update_player(float delta_time, bool input) {
 void Game::update_vitals(float delta_time) {
     const GameModeRules rules = rules_for(mode_);
     const bool in_water = body_in_water();
-    const float landed_from = fall_.update(player_.position.y, player_.grounded, in_water, flying_ || rules.no_clip);
+    const float landed_from = fall_.update(player_.position.y, player_.grounded, in_water, flying_ || gliding_ || rules.no_clip);
     if (!rules.uses_health || rules.invulnerable) {
         last_position_ = player_.position;
         vitals_.air = kMaxAirSeconds;
@@ -1283,10 +1335,32 @@ bool Game::attack_mob() {
     const ItemInfo* tool = held_item();
     float damage = tool != nullptr ? tool->attack_damage : 1.0F;
     damage *= 0.2F + attack_charge_ * attack_charge_ * 0.8F;
-    const bool critical = attack_charge_ > 0.9F && !player_.grounded && player_.vertical_velocity < 0.0F &&
-                          !flying_ && !body_in_water();
-    if (critical) damage *= 1.5F;
-    (void)mobs_.hit(static_cast<std::size_t>(target.index), damage, player_.position, 1.0F);
+    const bool falling = !player_.grounded && player_.vertical_velocity < 0.0F && !flying_ && !body_in_water();
+    const bool critical = attack_charge_ > 0.9F && falling;
+    const bool is_mace = tool != nullptr && tool->key == "mace";
+    if (is_mace && fall_.falling && fall_.peak_y - player_.position.y > 1.5F) {
+        // Smash attack: +4 per block for the first 3 blocks fallen, +2 for the next 5, +1 after that.
+        const float fallen = fall_.peak_y - player_.position.y;
+        damage += 4.0F * std::min(3.0F, fallen) + 2.0F * std::clamp(fallen - 3.0F, 0.0F, 5.0F) + std::max(0.0F, fallen - 8.0F);
+        fall_ = FallTracker{};   // the smash cancels the fall damage
+    } else if (critical) {
+        damage *= 1.5F;
+    }
+    const std::size_t target_index = static_cast<std::size_t>(target.index);
+    const Vec3 target_position = mobs_.mobs()[target_index].position;
+    (void)mobs_.hit(target_index, damage, player_.position, 1.0F);
+    // A fully charged sword hit on the ground also sweeps nearby mobs for 1 damage.
+    if (tool != nullptr && tool->tool == ToolKind::Sword && attack_charge_ > 0.9F && player_.grounded) {
+        for (std::size_t i = 0; i < mobs_.size(); ++i) {
+            if (i == target_index) continue;
+            const Mob& other = mobs_.mobs()[i];
+            const float dx = other.position.x - target_position.x;
+            const float dz = other.position.z - target_position.z;
+            if (dx * dx + dz * dz <= 2.25F && std::fabs(other.position.y - target_position.y) < 1.0F) {
+                (void)mobs_.hit(i, 1.0F, player_.position, 0.4F);
+            }
+        }
+    }
     attack_charge_ = 0.0F;
     if (!rules.infinite_blocks) {
         hunger_.add_exhaustion(0.1F);
@@ -1546,6 +1620,8 @@ void Game::update_mobs(float delta_time) {
                 damage_flash_ = 0.6F;
                 hunger_.add_exhaustion(0.1F);
             }
+            // Every hit wears the armor: max(1, damage / 4) uses per piece.
+            if (armor_.wear_protective(std::max(1, static_cast<int>(bite / 4.0F))) > 0) show_notice("A piece of armor broke");
         }
         // update_vitals (right after this) notices a death and respawns.
     }
@@ -1892,6 +1968,19 @@ void Game::draw_hud() {
         else gui_.outline(selected, 2.0F, 1.0F, 0.85F, 0.25F);
 
         const BlockSlot& held = inventory_.at(selected_slot_);
+        if (const ItemInfo* held_info = held.info(); !held.empty() && held_info != nullptr && held_info->key == "compass") {
+            // Points to the world spawn: distance and the compass direction (north is -Z).
+            const float dx = spawn_.x - player_.position.x;
+            const float dz = spawn_.z - player_.position.z;
+            const float distance = std::sqrt(dx * dx + dz * dz);
+            static const char* const kPoints[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+            float heading = std::atan2(dx, -dz) * 180.0F / kPi;   // 0 = north, 90 = east
+            if (heading < 0.0F) heading += 360.0F;
+            const int point = static_cast<int>(std::floor((heading + 22.5F) / 45.0F)) % 8;
+            const std::string text = distance < 2.0F ? std::string("Spawn: here")
+                                                     : "Spawn: " + std::to_string(static_cast<int>(distance)) + " m " + kPoints[point];
+            gui_.text_centered(cx, hotbar.bar.y - (rules.uses_health ? 44.0F : 32.0F), text, 0.8F, 0.9F, 1.0F);
+        }
         if (now < item_name_until_ && !held.empty()) {
             const float name_y = hotbar.bar.y - (rules.uses_health ? 32.0F : 20.0F);
             gui_.text_centered(cx, name_y, slot_name(held), 1.0F, 1.0F, 1.0F);

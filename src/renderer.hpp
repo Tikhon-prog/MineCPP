@@ -5,6 +5,7 @@
 #include "gui.hpp"
 #include "item_data.hpp"
 #include "crafting.hpp"
+#include "elytra.hpp"
 #include "item_entity.hpp"
 #include "math.hpp"
 #include "menu_layout.hpp"
@@ -84,6 +85,7 @@ private:
     [[nodiscard]] BlockSlot arrow_payload() const;
     [[nodiscard]] bool shield_covers_zombie() const;
     bool use_totem();
+    bool update_glide(float delta_time, bool space_pressed);
     void update_mobs(float delta_time);
     void try_spawn_mob(bool allow_hostile);
     bool attack_mob();
@@ -174,6 +176,9 @@ private:
     bool use_latched_ = false;    // crossbow loaded: wait for the button to be released
     float throw_cooldown_ = 0.0F;
     bool blocking_ = false;       // shield raised
+    bool gliding_ = false;        // elytra flight
+    ElytraFlight glide_;
+    float glide_wear_ = 0.0F;
     MobHit mob_target_;
     float mob_spawn_timer_ = 3.0F;
     float attack_charge_ = 1.0F;

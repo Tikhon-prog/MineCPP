@@ -339,6 +339,7 @@ inline std::vector<ItemInfo> build_item_table() {
         misc.durability = m.durability;
         misc.ability = m.ability;
         if (misc.key == "trident") { misc.attack_damage = 9.0F; misc.attack_speed = 1.1F; }
+        if (misc.key == "elytra") { misc.armor_slot = ArmorSlot::Chest; misc.category = ItemCategory::Armor; }
         if (misc.key == "mace") { misc.attack_damage = 6.0F; misc.attack_speed = 0.6F; }
         add(misc);
     }
