@@ -39,6 +39,42 @@ inline BlockSlot make_item_slot(int item, int count, int damage = 0) {
     return s;
 }
 
+inline BlockSlot make_block_slot(Block block, int count) {
+    BlockSlot s;
+    s.block = block;
+    s.count = count;
+    return s;
+}
+
+// What breaking a block gives: usually the block itself; grass gives dirt, stone
+// gives cobblestone, ores give their item, gravel sometimes flint, leaves
+// sometimes a stick (or themselves with shears). `roll` in [0, 1) decides the
+// chances. Empty when the tool is not good enough.
+inline BlockSlot block_drop(Block block, const ItemInfo* held, float roll) {
+    if (!drops_block(block, held)) return {};
+    auto item = [](const char* key) {
+        const ItemInfo* info = find_item_by_key(key);
+        return info != nullptr ? make_item_slot(info->id, 1) : BlockSlot{};
+    };
+    switch (block) {
+        case Block::Air:
+        case Block::Water:
+        case Block::Bedrock: return {};
+        case Block::Grass:
+        case Block::Farmland:
+        case Block::DirtPath: return make_block_slot(Block::Dirt, 1);
+        case Block::Stone: return make_block_slot(Block::Cobblestone, 1);
+        case Block::CoalOre: return item("coal");
+        case Block::IronOre: return item("raw_iron");
+        case Block::Gravel: return roll < 0.1F ? item("flint") : make_block_slot(Block::Gravel, 1);
+        case Block::Leaves:
+            if (held != nullptr && held->tool == ToolKind::Shears) return make_block_slot(Block::Leaves, 1);
+            return roll < 0.1F ? item("stick") : BlockSlot{};
+        default: break;
+    }
+    return make_block_slot(block, 1);
+}
+
 class BlockInventory {
 public:
     static constexpr int kSlots = 36;

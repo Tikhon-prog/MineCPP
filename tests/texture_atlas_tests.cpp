@@ -49,7 +49,10 @@ int main() {
     CHECK(tile_for(Block::Wood, FaceKind::Side) == Tile::LogSide);
     CHECK(tile_for(Block::Wood, FaceKind::Top) == Tile::LogTop);
     CHECK(tile_for(Block::Stone, FaceKind::Bottom) == Tile::Stone);
-    CHECK(Atlas::kRows == 3);
+    CHECK(Atlas::kRows == (static_cast<int>(kTileCount) + Atlas::kColumns - 1) / Atlas::kColumns);
+    CHECK(tile_for(Block::CraftingTable, FaceKind::Top) == Tile::CraftingTop);
+    CHECK(tile_for(Block::CraftingTable, FaceKind::Bottom) == Tile::Planks);
+    CHECK(tile_for(Block::Furnace, FaceKind::Side) == Tile::FurnaceSide);
 
     // Image helpers.
     {

@@ -52,8 +52,10 @@ constexpr const char* kVersion = "0.8.0";
 constexpr float kAttackReach = 3.0F;
 
 // Blocks offered first by the creative inventory (items follow).
-constexpr std::array<Block, 8> kBlockPalette{
-    Block::Grass, Block::Dirt, Block::Stone, Block::Sand, Block::Wood, Block::Leaves, Block::Bedrock, Block::Water
+constexpr std::array<Block, 18> kBlockPalette{
+    Block::Grass,        Block::Dirt,   Block::Stone,       Block::Sand,    Block::Wood,        Block::Leaves,
+    Block::Bedrock,      Block::Water,  Block::Planks,      Block::Cobblestone, Block::CraftingTable, Block::Furnace,
+    Block::CoalOre,      Block::IronOre, Block::Gravel,     Block::Farmland, Block::DirtPath,   Block::StrippedLog,
 };
 
 // Emits the six faces of a box (call between glBegin(GL_QUADS) and glEnd).
@@ -818,10 +820,8 @@ void Game::break_block(BlockPos position) {
     if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
     if (rules.infinite_blocks) return;
     hunger_.add_exhaustion(0.005F);
-    if (drops_block(block, tool)) {
-        BlockSlot drop;
-        drop.block = block;
-        drop.count = 1;
+    const BlockSlot drop = block_drop(block, tool, mobs_.next_float());
+    if (!drop.empty()) {
         item_entities_.spawn_block_drop(drop, position.x, position.y, position.z, ++drop_counter_ * 2654435761U);
     }
     if (tool != nullptr && tool->durability > 0) {

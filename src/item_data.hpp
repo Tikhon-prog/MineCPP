@@ -151,10 +151,10 @@ struct MiscData {
 };
 
 inline constexpr MiscData kMisc[] = {
-    {"oak_planks", "Oak Planks", 64, 0, "Crafting material (placing planks is not implemented yet)"},
     {"stick", "Stick", 64, 0, "Crafting material"},
     {"coal", "Coal", 64, 0, "Fuel: smelts 8 items"},
     {"charcoal", "Charcoal", 64, 0, "Fuel: smelts 8 items"},
+    {"raw_iron", "Raw Iron", 64, 0, "Smelts into an iron ingot"},
     {"iron_ingot", "Iron Ingot", 64, 0, "Crafting material"},
     {"gold_ingot", "Gold Ingot", 64, 0, "Crafting material"},
     {"copper_ingot", "Copper Ingot", 64, 0, "Crafting material"},
@@ -383,11 +383,21 @@ inline float eating_seconds(const ItemInfo& item) { return item.key == "dried_ke
 
 inline ToolKind preferred_tool(Block block) {
     switch (block) {
-        case Block::Stone: return ToolKind::Pickaxe;
+        case Block::Stone:
+        case Block::Cobblestone:
+        case Block::Furnace:
+        case Block::CoalOre:
+        case Block::IronOre: return ToolKind::Pickaxe;
         case Block::Dirt:
         case Block::Grass:
-        case Block::Sand: return ToolKind::Shovel;
-        case Block::Wood: return ToolKind::Axe;
+        case Block::Sand:
+        case Block::Gravel:
+        case Block::Farmland:
+        case Block::DirtPath: return ToolKind::Shovel;
+        case Block::Wood:
+        case Block::Planks:
+        case Block::CraftingTable:
+        case Block::StrippedLog: return ToolKind::Axe;
         case Block::Leaves: return ToolKind::Hoe;
         case Block::Bedrock:
         case Block::Air:
@@ -396,12 +406,40 @@ inline ToolKind preferred_tool(Block block) {
     return ToolKind::None;
 }
 
-// Stone drops nothing unless it is mined with a pickaxe.
-inline bool needs_pickaxe_to_drop(Block block) { return block == Block::Stone; }
+// How good a pickaxe is: wood and gold 1, stone 2, iron 3, diamond and netherite 4.
+inline int mining_level_of(Tier tier) {
+    switch (tier) {
+        case Tier::None: return 0;
+        case Tier::Wood:
+        case Tier::Gold: return 1;
+        case Tier::Stone: return 2;
+        case Tier::Iron: return 3;
+        case Tier::Diamond:
+        case Tier::Netherite: return 4;
+    }
+    return 0;
+}
 
+// Pickaxe level a block needs before it gives anything (0 = no tool needed).
+inline int required_pickaxe_level(Block block) {
+    switch (block) {
+        case Block::Stone:
+        case Block::Cobblestone:
+        case Block::Furnace:
+        case Block::CoalOre: return 1;
+        case Block::IronOre: return 2;
+        default: break;
+    }
+    return 0;
+}
+
+inline bool needs_pickaxe_to_drop(Block block) { return required_pickaxe_level(block) > 0; }
+
+// True when the held item can harvest the block (it drops something).
 inline bool drops_block(Block block, const ItemInfo* held) {
-    if (!needs_pickaxe_to_drop(block)) return true;
-    return held != nullptr && held->tool == ToolKind::Pickaxe;
+    const int need = required_pickaxe_level(block);
+    if (need == 0) return true;
+    return held != nullptr && held->tool == ToolKind::Pickaxe && mining_level_of(held->tier) >= need;
 }
 
 inline float mining_multiplier(const ItemInfo* held, Block block) {

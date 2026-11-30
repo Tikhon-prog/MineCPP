@@ -21,6 +21,20 @@ enum class Tile : int {
     Leaves,
     Bedrock,
     Water,
+    Planks,
+    Cobblestone,
+    CraftingTop,
+    CraftingSide,
+    FurnaceTop,
+    FurnaceSide,
+    CoalOre,
+    IronOre,
+    Gravel,
+    FarmlandTop,
+    PathTop,
+    PathSide,
+    StrippedSide,
+    StrippedTop,
     Count
 };
 
@@ -53,6 +67,19 @@ constexpr Tile tile_for(Block block, FaceKind face) {
         case Block::Leaves: return Tile::Leaves;
         case Block::Bedrock: return Tile::Bedrock;
         case Block::Water: return Tile::Water;
+        case Block::Planks: return Tile::Planks;
+        case Block::Cobblestone: return Tile::Cobblestone;
+        case Block::CraftingTable:
+            return face == FaceKind::Top ? Tile::CraftingTop : (face == FaceKind::Bottom ? Tile::Planks : Tile::CraftingSide);
+        case Block::Furnace: return face == FaceKind::Side ? Tile::FurnaceSide : Tile::FurnaceTop;
+        case Block::CoalOre: return Tile::CoalOre;
+        case Block::IronOre: return Tile::IronOre;
+        case Block::Gravel: return Tile::Gravel;
+        case Block::Farmland:
+            return face == FaceKind::Top ? Tile::FarmlandTop : Tile::Dirt;
+        case Block::DirtPath:
+            return face == FaceKind::Top ? Tile::PathTop : (face == FaceKind::Bottom ? Tile::Dirt : Tile::PathSide);
+        case Block::StrippedLog: return face == FaceKind::Side ? Tile::StrippedSide : Tile::StrippedTop;
         case Block::Air: break;
     }
     return Tile::Dirt;

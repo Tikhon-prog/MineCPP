@@ -44,6 +44,20 @@ Block block_for_flat_colour(Tile tile) {
         case Tile::Leaves: return Block::Leaves;
         case Tile::Bedrock: return Block::Bedrock;
         case Tile::Water: return Block::Water;
+        case Tile::Planks: return Block::Planks;
+        case Tile::Cobblestone: return Block::Cobblestone;
+        case Tile::CraftingTop:
+        case Tile::CraftingSide: return Block::CraftingTable;
+        case Tile::FurnaceTop:
+        case Tile::FurnaceSide: return Block::Furnace;
+        case Tile::CoalOre: return Block::CoalOre;
+        case Tile::IronOre: return Block::IronOre;
+        case Tile::Gravel: return Block::Gravel;
+        case Tile::FarmlandTop: return Block::Farmland;
+        case Tile::PathTop:
+        case Tile::PathSide: return Block::DirtPath;
+        case Tile::StrippedSide:
+        case Tile::StrippedTop: return Block::StrippedLog;
         case Tile::Count: break;
     }
     return Block::Stone;
@@ -204,6 +218,29 @@ Atlas build_atlas(const std::filesystem::path& dir) {
     if (auto image = load("water_still")) {
         multiply_tint(*image, kWaterTint[0], kWaterTint[1], kWaterTint[2]);
         put(Tile::Water, *image);
+    }
+    // Blocks added in 0.9.0 (file name -> tile). The furnace shows its front on every side.
+    static const struct {
+        const char* file;
+        Tile tile;
+    } kPlain[] = {
+        {"oak_planks", Tile::Planks},
+        {"cobblestone", Tile::Cobblestone},
+        {"crafting_table_top", Tile::CraftingTop},
+        {"crafting_table_side", Tile::CraftingSide},
+        {"furnace_top", Tile::FurnaceTop},
+        {"furnace_front", Tile::FurnaceSide},
+        {"coal_ore", Tile::CoalOre},
+        {"iron_ore", Tile::IronOre},
+        {"gravel", Tile::Gravel},
+        {"farmland", Tile::FarmlandTop},
+        {"dirt_path_top", Tile::PathTop},
+        {"dirt_path_side", Tile::PathSide},
+        {"stripped_oak_log", Tile::StrippedSide},
+        {"stripped_oak_log_top", Tile::StrippedTop},
+    };
+    for (const auto& entry : kPlain) {
+        if (auto image = load(entry.file)) put(entry.tile, *image);
     }
     return atlas;
 }

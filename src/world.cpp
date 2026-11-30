@@ -72,6 +72,16 @@ std::uint32_t read_u32(std::istream& in) {
            (static_cast<std::uint32_t>(bytes[3]) << 24U);
 }
 
+// What fills the ground below the topsoil: stone with a few ore and gravel pockets.
+Block underground_block(std::uint32_t seed, int world_x, int y, int world_z) {
+    const std::uint32_t mixed = seed ^ (static_cast<std::uint32_t>(y) * 2654435761U);
+    const std::uint64_t roll = coordinate_hash(mixed ^ 0x2545f491U, world_x, world_z) % 1000ULL;
+    if (y <= 60 && roll < 14U) return Block::CoalOre;                       // 1.4 %
+    if (y <= 42 && roll >= 14U && roll < 21U) return Block::IronOre;         // 0.7 %
+    if (y >= 8 && y <= 55 && roll >= 990U) return Block::Gravel;             // 1 %
+    return Block::Stone;
+}
+
 std::size_t worker_count() {
     const unsigned int reported = std::thread::hardware_concurrency();
     const unsigned int useful = reported > 1 ? reported - 1 : 2;
@@ -116,6 +126,7 @@ std::vector<Block> World::generate_chunk_blocks(
                 if (y == 0) block = Block::Bedrock;
                 else if (y == height) block = surface;
                 else if (y >= height - 4) block = surface == Block::Sand ? Block::Sand : Block::Dirt;
+                else block = underground_block(seed, world_base_x + x, y, world_base_z + z);
                 blocks[block_index(x, y, z)] = block;
             }
             // Fill hollows up to sea level with water.
@@ -185,7 +196,7 @@ void World::load(const std::filesystem::path& path, bool keep_command_line_seed)
         in.read(&raw_block, 1);
         if (!in) throw std::runtime_error("World save ended while reading block edits");
         const auto id = static_cast<unsigned char>(raw_block);
-        if (y >= 0 && y < kWorldHeight && id <= static_cast<unsigned char>(Block::Water))
+        if (y >= 0 && y < kWorldHeight && id <= static_cast<unsigned char>(kLastBlock))
             edits_.insert_or_assign(BlockPos{x, y, z}, static_cast<Block>(id));
     }
 }

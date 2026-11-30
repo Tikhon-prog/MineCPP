@@ -3,8 +3,8 @@
 // Crafting: shaped and shapeless recipes on a 3x3 grid (a smaller pattern may
 // sit anywhere in the grid). Pure logic; the GUI lives in renderer.cpp.
 // Ingredients are written as short names: "log", "stone", "dirt", "sand",
-// "grass", "leaves" (blocks) or an item key from item_data.hpp ("stick",
-// "oak_planks", ...).
+// "grass", "leaves", "planks", "cobblestone", "gravel" (blocks) or an item key
+// from item_data.hpp ("stick", "iron_ingot", ...).
 
 #include "block_inventory.hpp"
 #include "item_data.hpp"
@@ -36,6 +36,9 @@ inline Ingredient parse_ingredient(std::string_view name) {
     else if (name == "sand") r.block = Block::Sand;
     else if (name == "grass") r.block = Block::Grass;
     else if (name == "leaves") r.block = Block::Leaves;
+    else if (name == "planks") r.block = Block::Planks;
+    else if (name == "cobblestone") r.block = Block::Cobblestone;
+    else if (name == "gravel") r.block = Block::Gravel;
     else if (const ItemInfo* info = find_item_by_key(name)) r.item = info->id;
     return r;
 }
@@ -56,7 +59,7 @@ inline bool ingredient_matches(const Ingredient& need, const BlockSlot& have) {
 
 class CraftingBook {
 public:
-    // Rows are strings of space separated names, e.g. {"oak_planks oak_planks", "oak_planks oak_planks"}.
+    // Rows are strings of space separated names, e.g. {"planks planks", "planks planks"}.
     void add_shaped(const std::vector<std::string>& rows, const BlockSlot& result) {
         Recipe r;
         r.shaped = true;
@@ -122,46 +125,80 @@ public:
 
     [[nodiscard]] std::size_t size() const { return recipes_.size(); }
 
-    // The vanilla recipes that are possible with the blocks and items that exist here.
+    // The vanilla recipes for the blocks and items that exist here.
     static CraftingBook vanilla() {
         CraftingBook b;
         auto item = [](const char* key, int count) {
             const ItemInfo* info = find_item_by_key(key);
             return info != nullptr ? make_item_slot(info->id, count) : BlockSlot{};
         };
-        BlockSlot planks = item("oak_planks", 4);
-        b.add_shapeless({"log"}, planks);
-        b.add_shaped({"oak_planks", "oak_planks"}, item("stick", 4));
+        // Rows use M for the material, S for a stick, "." for an empty cell.
+        auto shaped = [&](const std::vector<const char*>& pattern, const char* material, const BlockSlot& result) {
+            std::vector<std::string> rows;
+            for (const char* row : pattern) rows.push_back(expand_row(row, material));
+            b.add_shaped(rows, result);
+        };
 
-        struct Tool { const char* name; const char* shape[3]; };
-        const Tool tools[] = {
+        b.add_shapeless({"log"}, make_block_slot(Block::Planks, 4));
+        b.add_shaped({"planks", "planks"}, item("stick", 4));
+        b.add_shaped({"planks planks", "planks planks"}, make_block_slot(Block::CraftingTable, 1));
+        b.add_shaped({"cobblestone cobblestone cobblestone", "cobblestone . cobblestone", "cobblestone cobblestone cobblestone"},
+                     make_block_slot(Block::Furnace, 1));
+
+        const struct { const char* prefix; const char* material; } tool_tiers[] = {
+            {"wooden", "planks"}, {"stone", "cobblestone"}, {"golden", "gold_ingot"}, {"iron", "iron_ingot"}, {"diamond", "diamond"},
+        };
+        const struct { const char* name; std::vector<const char*> pattern; } tools[] = {
             {"pickaxe", {"M M M", ". S .", ". S ."}},
             {"axe", {"M M", "M S", ". S"}},
             {"shovel", {"M", "S", "S"}},
             {"hoe", {"M M", ". S", ". S"}},
             {"sword", {"M", "M", "S"}},
         };
-        const struct { const char* prefix; const char* material; } tiers[] = {{"wooden", "oak_planks"}, {"stone", "stone"}};
-        for (const auto& tier : tiers) {
-            for (const Tool& t : tools) {
-                std::vector<std::string> rows;
-                for (const char* row : t.shape) {
-                    std::string out;
-                    for (const char* p = row; *p != 0; ++p) {
-                        if (*p == 'M') out += tier.material;
-                        else if (*p == 'S') out += "stick";
-                        else if (*p == '.') out += ".";
-                        else out += *p;   // spaces separate cells
-                    }
-                    rows.push_back(out);
-                }
-                b.add_shaped(rows, item((std::string(tier.prefix) + "_" + t.name).c_str(), 1));
+        for (const auto& tier : tool_tiers) {
+            for (const auto& tool : tools) {
+                shaped(tool.pattern, tier.material, item((std::string(tier.prefix) + "_" + tool.name).c_str(), 1));
             }
         }
+
+        const struct { const char* name; std::vector<const char*> pattern; } pieces[] = {
+            {"helmet", {"M M M", "M . M"}},
+            {"chestplate", {"M . M", "M M M", "M M M"}},
+            {"leggings", {"M M M", "M . M", "M . M"}},
+            {"boots", {"M . M", "M . M"}},
+        };
+        const struct { const char* prefix; const char* material; } armor_tiers[] = {
+            {"golden", "gold_ingot"}, {"iron", "iron_ingot"}, {"diamond", "diamond"},
+        };
+        for (const auto& tier : armor_tiers) {
+            for (const auto& piece : pieces) {
+                shaped(piece.pattern, tier.material, item((std::string(tier.prefix) + "_" + piece.name).c_str(), 1));
+            }
+        }
+
+        b.add_shaped({"planks iron_ingot planks", "planks planks planks", ". planks ."}, item("shield", 1));
+        b.add_shaped({"iron_ingot . iron_ingot", ". iron_ingot ."}, item("bucket", 1));
+        b.add_shaped({". iron_ingot", "iron_ingot ."}, item("shears", 1));
+        b.add_shapeless({"iron_ingot", "flint"}, item("flint_and_steel", 1));
+        b.add_shaped({". stick string", "stick . string", ". stick string"}, item("bow", 1));
+        b.add_shaped({"flint", "stick", "feather"}, item("arrow", 4));
+        b.add_shaped({". iron_ingot .", "iron_ingot redstone iron_ingot", ". iron_ingot ."}, item("compass", 1));
+        b.add_shaped({". gold_ingot .", "gold_ingot redstone gold_ingot", ". gold_ingot ."}, item("clock", 1));
         return b;
     }
 
 private:
+    // Replaces M with the material and S with a stick in a pattern row.
+    static std::string expand_row(const char* row, const char* material) {
+        std::string out;
+        for (const char* p = row; *p != 0; ++p) {
+            if (*p == 'M') out += material;
+            else if (*p == 'S') out += "stick";
+            else out += *p;
+        }
+        return out;
+    }
+
     static bool shaped_matches(const Recipe& r, const CraftGrid& grid, int ox, int oy, bool mirrored) {
         for (int y = 0; y < r.height; ++y) {
             for (int x = 0; x < r.width; ++x) {

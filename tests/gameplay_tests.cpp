@@ -469,31 +469,31 @@ int main() {
     {
         const CraftingBook book = CraftingBook::vanilla();
         CHECK(book.size() > 10);
-        const int planks = find_item_by_key("oak_planks")->id;
+        const BlockSlot plank = make_block_slot(Block::Planks, 1);
         const int stick = find_item_by_key("stick")->id;
         CraftGrid grid{};
         CHECK(book.match(grid).empty());
         grid[4].block = Block::Wood;
         grid[4].count = 1;
         BlockSlot out = book.match(grid);
-        CHECK(!out.empty() && out.item == planks && out.count == 4);   // log -> 4 planks anywhere in the grid
+        CHECK(!out.empty() && out.block == Block::Planks && out.item == 0 && out.count == 4);   // log -> 4 planks anywhere in the grid
         CraftingBook::consume(grid);
         CHECK(grid[4].empty());
 
         grid = CraftGrid{};
-        grid[0] = make_item_slot(planks, 1);
-        grid[3] = make_item_slot(planks, 1);
+        grid[0] = plank;
+        grid[3] = plank;
         out = book.match(grid);
         CHECK(out.item == stick && out.count == 4);
         grid[3] = BlockSlot{};
-        grid[7] = make_item_slot(planks, 1);       // two planks apart: no recipe
+        grid[7] = plank;       // two planks apart: no recipe
         CHECK(book.match(grid).empty());
 
         // Wooden pickaxe.
         grid = CraftGrid{};
-        grid[0] = make_item_slot(planks, 1);
-        grid[1] = make_item_slot(planks, 1);
-        grid[2] = make_item_slot(planks, 1);
+        grid[0] = plank;
+        grid[1] = plank;
+        grid[2] = plank;
         grid[4] = make_item_slot(stick, 1);
         grid[7] = make_item_slot(stick, 1);
         out = book.match(grid);
@@ -501,14 +501,14 @@ int main() {
 
         // Mirrored axe.
         grid = CraftGrid{};
-        grid[1] = make_item_slot(planks, 1);
-        grid[2] = make_item_slot(planks, 1);
-        grid[4] = make_item_slot(planks, 1);
+        grid[1] = plank;
+        grid[2] = plank;
+        grid[4] = plank;
         grid[5] = make_item_slot(stick, 1);
         grid[8] = make_item_slot(stick, 1);
         CHECK(book.match(grid).item == find_item_by_key("wooden_axe")->id);
-        grid[1] = make_item_slot(planks, 1);
-        grid[0] = make_item_slot(planks, 1);       // an extra ingredient breaks the match
+        grid[1] = plank;
+        grid[0] = plank;       // an extra ingredient breaks the match
         grid[2] = BlockSlot{};
         grid[4] = BlockSlot{};
         CHECK(book.match(grid).empty());
@@ -759,6 +759,74 @@ int main() {
         CHECK(armor.wear_protective(100) == 0 && armor.at(1).damage == 0);                  // hits do not wear it
         CHECK(!armor.wear_piece(1, 3) && armor.at(1).damage == 3);
         CHECK(armor.wear_piece(1, 1000) && armor.at(1).empty());
+    }
+
+    // New blocks: drops, harvest levels, recipes.
+    {
+        const ItemInfo* wooden_pickaxe = find_item_by_key("wooden_pickaxe");
+        const ItemInfo* stone_pickaxe = find_item_by_key("stone_pickaxe");
+        const ItemInfo* shears = find_item_by_key("shears");
+        CHECK(kLastBlock == Block::StrippedLog);
+        CHECK(block_drop(Block::Stone, wooden_pickaxe, 0.5F).block == Block::Cobblestone);
+        CHECK(block_drop(Block::Stone, nullptr, 0.5F).empty());
+        CHECK(block_drop(Block::Grass, nullptr, 0.5F).block == Block::Dirt);
+        CHECK(block_drop(Block::CoalOre, wooden_pickaxe, 0.5F).item == find_item_by_key("coal")->id);
+        CHECK(block_drop(Block::IronOre, wooden_pickaxe, 0.5F).empty());       // iron ore needs a stone pickaxe
+        CHECK(block_drop(Block::IronOre, stone_pickaxe, 0.5F).item == find_item_by_key("raw_iron")->id);
+        CHECK(block_drop(Block::Bedrock, stone_pickaxe, 0.5F).empty());
+        CHECK(block_drop(Block::Gravel, nullptr, 0.05F).item == find_item_by_key("flint")->id);
+        CHECK(block_drop(Block::Gravel, nullptr, 0.5F).block == Block::Gravel);
+        CHECK(block_drop(Block::Leaves, shears, 0.5F).block == Block::Leaves);
+        CHECK(block_drop(Block::Leaves, nullptr, 0.5F).empty());
+        CHECK(block_drop(Block::Leaves, nullptr, 0.05F).item == find_item_by_key("stick")->id);
+        CHECK(block_drop(Block::Wood, nullptr, 0.5F).block == Block::Wood);
+        CHECK(block_drop(Block::Furnace, nullptr, 0.5F).empty() && block_drop(Block::Furnace, wooden_pickaxe, 0.5F).block == Block::Furnace);
+        CHECK(preferred_tool(Block::CraftingTable) == ToolKind::Axe && preferred_tool(Block::Gravel) == ToolKind::Shovel);
+        CHECK(preferred_tool(Block::IronOre) == ToolKind::Pickaxe);
+        CHECK(mining_level_of(Tier::Stone) == 2 && mining_level_of(Tier::Gold) == 1 && mining_level_of(Tier::Diamond) == 4);
+        CHECK(is_solid(Block::Planks) && is_opaque(Block::Furnace) && !is_liquid(Block::Gravel));
+
+        const CraftingBook book = CraftingBook::vanilla();
+        const BlockSlot plank = make_block_slot(Block::Planks, 1);
+        const BlockSlot cobble = make_block_slot(Block::Cobblestone, 1);
+        const BlockSlot stick = make_item_slot(find_item_by_key("stick")->id, 1);
+        const BlockSlot iron = make_item_slot(find_item_by_key("iron_ingot")->id, 1);
+
+        CraftGrid grid{};
+        grid[0] = plank; grid[1] = plank; grid[3] = plank; grid[4] = plank;
+        BlockSlot out = book.match(grid);
+        CHECK(out.block == Block::CraftingTable && out.count == 1);            // 2x2 planks
+
+        grid = CraftGrid{};
+        for (int i = 0; i < 9; ++i) {
+            if (i != 4) grid[static_cast<std::size_t>(i)] = cobble;
+        }
+        CHECK(book.match(grid).block == Block::Furnace);                       // ring of 8 cobblestone
+        grid[4] = cobble;
+        CHECK(book.match(grid).empty());                                       // a full square is not a furnace
+
+        grid = CraftGrid{};
+        grid[0] = cobble; grid[1] = cobble; grid[2] = cobble; grid[4] = stick; grid[7] = stick;
+        CHECK(book.match(grid).item == find_item_by_key("stone_pickaxe")->id);
+
+        grid = CraftGrid{};
+        for (int i : {0, 2, 3, 4, 5, 6, 7, 8}) grid[static_cast<std::size_t>(i)] = iron;
+        CHECK(book.match(grid).item == find_item_by_key("iron_chestplate")->id);
+
+        grid = CraftGrid{};
+        grid[0] = iron; grid[2] = iron; grid[4] = iron;
+        CHECK(book.match(grid).item == find_item_by_key("bucket")->id);
+
+        grid = CraftGrid{};
+        grid[8] = make_item_slot(find_item_by_key("flint")->id, 1);
+        grid[2] = iron;
+        CHECK(book.match(grid).item == find_item_by_key("flint_and_steel")->id);   // shapeless: any positions
+
+        grid = CraftGrid{};
+        grid[0] = plank; grid[1] = iron; grid[2] = plank;
+        grid[3] = plank; grid[4] = plank; grid[5] = plank;
+        grid[7] = plank;
+        CHECK(book.match(grid).item == find_item_by_key("shield")->id);
     }
 
     std::cout << "gameplay tests passed\n";
