@@ -8,6 +8,7 @@
 #include "projectiles.hpp"
 #include "font.hpp"
 #include "fluid.hpp"
+#include "effects.hpp"
 #include "furnace.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
@@ -1094,6 +1095,8 @@ int main() {
         furnace.state.progress = 4.25F;
         save.furnaces.push_back(furnace);
         save.flows.push_back({3, 64, -2, 5});
+        save.effects.push_back({EffectKind::Speed, 1, 42.5F});
+        save.absorption = 6.0F;
 
         const std::string text = serialize_player(save);
         PlayerSave back;
@@ -1109,6 +1112,8 @@ int main() {
         CHECK(back.furnaces[0].state.input.count == 3 && back.furnaces[0].state.fuel.count == 2 && back.furnaces[0].state.output.count == 1);
         CHECK(back.furnaces[0].state.burn_left == 55.5F && back.furnaces[0].state.burn_total == 80.0F && back.furnaces[0].state.progress == 4.25F);
         CHECK(back.flows.size() == 1 && back.flows[0][0] == 3 && back.flows[0][1] == 64 && back.flows[0][2] == -2 && back.flows[0][3] == 5);
+        CHECK(back.effects.size() == 1 && back.effects[0].kind == EffectKind::Speed && back.effects[0].amplifier == 1 && back.effects[0].seconds == 42.5F);
+        CHECK(back.absorption == 6.0F);
         CHECK(serialize_player(back) == text);   // stable
 
         // Forgiving: bad lines are skipped, values are clamped, the header is required.
@@ -1125,6 +1130,9 @@ int main() {
             "slot 2 i:ghost:1:0:0\n"
             "slot 1 b:3:5\n"
             "look 10 123\n"
+            "effect 99 0 5\n"
+            "effect 3 0 5\n"
+            "effect 3 0 -5\n"
             "flow 1 2 3 9\n"
             "flow 1 2 3 4\n"
             "flow 1 2\n"
@@ -1134,6 +1142,7 @@ int main() {
         CHECK(rough.health == 1.0F && rough.food == 20.0F && rough.saturation == 0.0F);   // never saved dead
         CHECK(rough.selected == 8 && rough.pitch == 90.0F && rough.yaw == 10.0F);
         CHECK(rough.inventory[1].count == 5 && rough.inventory[2].empty());
+        CHECK(rough.effects.size() == 1 && rough.effects[0].kind == EffectKind::Speed);   // unknown kinds and negative times are skipped
         CHECK(rough.flows.size() == 1 && rough.flows[0][3] == 4);   // a level above 7 and a short line are skipped
     }
 
@@ -1308,6 +1317,119 @@ int main() {
             fluid.clear();
             CHECK(fluid.flows().empty() && fluid.pending() == 0);
         }
+    }
+
+    // Status effects.
+    {
+        auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4F; };
+        StatusEffects fx;
+        CHECK(near(fx.speed_multiplier(), 1.0F) && near(fx.strength_bonus(), 0.0F) && near(fx.damage_scale(), 1.0F) && fx.active().empty());
+        CHECK(fx.amplifier(EffectKind::Speed) == -1 && !fx.has(EffectKind::Speed) && near(fx.absorption_points(), 0.0F));
+
+        // Adding: stronger replaces, equal keeps the longer time, weaker is ignored.
+        fx.add(EffectKind::Speed, 0, 30.0F);
+        fx.add(EffectKind::Speed, 0, 10.0F);
+        CHECK(near(fx.seconds_left(EffectKind::Speed), 30.0F));
+        fx.add(EffectKind::Speed, 0, 60.0F);
+        CHECK(near(fx.seconds_left(EffectKind::Speed), 60.0F));
+        fx.add(EffectKind::Speed, 1, 5.0F);
+        CHECK(fx.amplifier(EffectKind::Speed) == 1 && near(fx.seconds_left(EffectKind::Speed), 5.0F));
+        fx.add(EffectKind::Speed, 0, 100.0F);
+        CHECK(fx.amplifier(EffectKind::Speed) == 1 && near(fx.seconds_left(EffectKind::Speed), 5.0F) && fx.active().size() == 1);
+        fx.add(EffectKind::Strength, 0, 0.0F);
+        fx.add(EffectKind::Strength, -1, 10.0F);
+        CHECK(!fx.has(EffectKind::Strength));
+        CHECK(near(fx.speed_multiplier(), 1.4F));   // Speed II = +40 %
+        fx.add(EffectKind::Strength, 1, 20.0F);
+        CHECK(near(fx.strength_bonus(), 6.0F));
+
+        // Resistance and absorption levels.
+        StatusEffects r;
+        r.add(EffectKind::Resistance, 0, 10.0F);
+        CHECK(near(r.damage_scale(), 0.8F));
+        r.add(EffectKind::Resistance, 4, 10.0F);
+        CHECK(near(r.damage_scale(), 0.0F));
+        r.add(EffectKind::Resistance, 6, 10.0F);
+        CHECK(near(r.damage_scale(), 0.0F));   // never negative
+        r.add(EffectKind::Absorption, 0, 10.0F);
+        CHECK(near(r.absorption_points(), 4.0F));
+        r.add(EffectKind::Absorption, 3, 10.0F);
+        CHECK(near(r.absorption_points(), 16.0F));
+        r.add(EffectKind::FireResistance, 0, 10.0F);
+        CHECK(r.fire_immune());
+
+        // Poison: one hit every 1.25 s at level I, twice as fast at level II; ends with the effect.
+        StatusEffects poison;
+        poison.add(EffectKind::Poison, 0, 5.0F);
+        StatusEffects::Tick t = poison.tick(5.0F);
+        CHECK(near(t.poison_damage, 4.0F) && t.expired.size() == 1 && t.expired[0] == EffectKind::Poison && !poison.has(EffectKind::Poison));
+        StatusEffects poison2;
+        poison2.add(EffectKind::Poison, 1, 5.0F);
+        CHECK(near(poison2.tick(5.0F).poison_damage, 8.0F));
+        StatusEffects poison3;
+        poison3.add(EffectKind::Poison, 0, 10.0F);
+        CHECK(near(poison3.tick(1.0F).poison_damage, 0.0F));   // not yet
+        CHECK(near(poison3.tick(0.25F).poison_damage, 1.0F));  // 1.25 s in
+        CHECK(poison3.has(EffectKind::Poison) && near(poison3.seconds_left(EffectKind::Poison), 8.75F));
+        poison3.remove(EffectKind::Poison);
+        CHECK(!poison3.has(EffectKind::Poison) && near(poison3.tick(5.0F).poison_damage, 0.0F));
+
+        // Hunger exhaustion, and expiry in steps.
+        StatusEffects hunger;
+        hunger.add(EffectKind::Hunger, 0, 10.0F);
+        CHECK(near(hunger.tick(2.0F).exhaustion, 1.0F));
+        hunger.add(EffectKind::Hunger, 2, 10.0F);
+        CHECK(near(hunger.tick(2.0F).exhaustion, 3.0F));
+        StatusEffects brief;
+        brief.add(EffectKind::Speed, 0, 1.0F);
+        CHECK(brief.tick(0.5F).expired.empty() && brief.has(EffectKind::Speed));
+        t = brief.tick(0.6F);
+        CHECK(t.expired.size() == 1 && t.expired[0] == EffectKind::Speed && !brief.has(EffectKind::Speed));
+        brief.add(EffectKind::Speed, 0, 5.0F);
+        brief.clear();
+        CHECK(brief.active().empty() && brief.tick(0.0F).expired.empty());
+
+        // Vitals: absorption soaks first, resistance scales.
+        Vitals v;
+        v.absorption = 4.0F;
+        CHECK(near(v.damage(3.0F), 3.0F) && near(v.health, kMaxHealth) && near(v.absorption, 1.0F));
+        CHECK(near(v.damage(3.0F), 3.0F) && near(v.health, kMaxHealth - 2.0F) && near(v.absorption, 0.0F));
+        Vitals scaled;
+        scaled.damage_scale = 0.5F;
+        scaled.absorption = 4.0F;
+        CHECK(near(scaled.damage(10.0F), 5.0F) && near(scaled.health, kMaxHealth - 1.0F) && near(scaled.absorption, 0.0F));
+        Vitals plain;
+        CHECK(near(plain.damage(100.0F), kMaxHealth) && plain.dead());
+
+        // Food effects.
+        auto food = [](const char* key, float roll) {
+            const ItemInfo* info = find_item_by_key(key);
+            CHECK(info != nullptr);
+            return food_effects(*info, roll);
+        };
+        auto key_item = [](const char* key) {
+            const ItemInfo* info = find_item_by_key(key);
+            CHECK(info != nullptr);
+            return info;
+        };
+        std::vector<EffectInstance> e = food("golden_apple", 0.5F);
+        CHECK(e.size() == 1 && e[0].kind == EffectKind::Absorption && e[0].amplifier == 0 && near(e[0].seconds, 120.0F));
+        e = food("enchanted_golden_apple", 0.5F);
+        CHECK(e.size() == 3 && e[0].amplifier == 3 && e[1].kind == EffectKind::Resistance && near(e[2].seconds, 300.0F));
+        CHECK(food("rotten_flesh", 0.5F).size() == 1 && food("rotten_flesh", 0.9F).empty());
+        CHECK(food("chicken", 0.2F).size() == 1 && food("chicken", 0.5F).empty());
+        e = food("spider_eye", 0.99F);
+        CHECK(e.size() == 1 && e[0].kind == EffectKind::Poison && near(e[0].seconds, 5.0F));
+        CHECK(food("poisonous_potato", 0.5F).size() == 1 && food("poisonous_potato", 0.7F).empty());
+        CHECK(food("pufferfish", 0.5F).size() == 2);
+        CHECK(food("beef", 0.0F).empty() && food("bread", 0.0F).empty());
+        CHECK(cures_poison(*key_item("honey_bottle")) && !cures_poison(*key_item("bread")));
+        CHECK(teleports_player(*key_item("chorus_fruit")) && !teleports_player(*key_item("bread")));
+
+        CHECK(effect_name(EffectKind::FireResistance) == "Fire Resistance" && effect_name(EffectKind::Speed) == "Speed");
+        CHECK(roman_level(0) == "I" && roman_level(4) == "V" && roman_level(9) == "X" && roman_level(10) == "11");
+        CHECK(format_effect_time(30.0F) == "0:30" && format_effect_time(125.1F) == "2:06" && format_effect_time(0.0F) == "0:00" &&
+              format_effect_time(59.2F) == "1:00");
     }
 
     std::cout << "gameplay tests passed\n";

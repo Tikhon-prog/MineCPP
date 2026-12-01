@@ -7,6 +7,7 @@
 // Items are stored by key (not by id), so the item table can grow without breaking saves.
 
 #include "block_inventory.hpp"
+#include "effects.hpp"
 #include "furnace.hpp"
 #include "item_data.hpp"
 #include "math.hpp"
@@ -44,6 +45,8 @@ struct PlayerSave {
     std::array<BlockSlot, 36> inventory{};
     std::array<BlockSlot, 4> armor{};
     std::vector<SavedFurnace> furnaces;
+    std::vector<EffectInstance> effects;
+    float absorption = 0.0F;
     std::vector<std::array<int, 4>> flows;   // x, y, z, level of flowing water
 };
 
@@ -147,6 +150,10 @@ inline std::string serialize_player(const PlayerSave& save) {
             << format_float(f.state.burn_total) << ' ' << format_float(f.state.progress) << ' ' << encode_slot(f.state.input)
             << ' ' << encode_slot(f.state.fuel) << ' ' << encode_slot(f.state.output) << '\n';
     }
+    for (const EffectInstance& e : save.effects) {
+        out << "effect " << static_cast<int>(e.kind) << ' ' << e.amplifier << ' ' << format_float(e.seconds) << '\n';
+    }
+    if (save.absorption > 0.0F) out << "absorption " << format_float(save.absorption) << '\n';
     for (const std::array<int, 4>& flow : save.flows) {
         out << "flow " << flow[0] << ' ' << flow[1] << ' ' << flow[2] << ' ' << flow[3] << '\n';
     }
@@ -166,6 +173,8 @@ inline bool parse_player(std::string_view text, PlayerSave& out) {
     save.armor = {};
     save.furnaces.clear();
     save.flows.clear();
+    save.effects.clear();
+    save.absorption = 0.0F;
     while (std::getline(in, line)) {
         std::istringstream words(line);
         std::string key;
@@ -202,6 +211,16 @@ inline bool parse_player(std::string_view text, PlayerSave& out) {
             if (!decode_slot(a[1], slot)) continue;
             if (key == "slot") save.inventory[static_cast<std::size_t>(index)] = slot;
             else save.armor[static_cast<std::size_t>(index)] = slot;
+        } else if (key == "effect" && a.size() >= 3) {
+            int kind = 0;
+            int amplifier = 0;
+            float seconds = 0.0F;
+            if (detail::parse_int(a[0], kind) && detail::parse_int(a[1], amplifier) && detail::parse_float(a[2], seconds) && kind >= 0 &&
+                kind <= static_cast<int>(EffectKind::Hunger) && amplifier >= 0 && amplifier <= 255 && seconds > 0.0F) {
+                save.effects.push_back({static_cast<EffectKind>(kind), amplifier, std::min(seconds, 36000.0F)});
+            }
+        } else if (key == "absorption" && floats(0, 1)) {
+            save.absorption = std::clamp(f[0], 0.0F, 40.0F);
         } else if (key == "flow" && a.size() >= 4) {
             std::array<int, 4> flow{};
             bool ok = true;

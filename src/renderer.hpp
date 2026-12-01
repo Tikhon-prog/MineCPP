@@ -7,6 +7,7 @@
 #include "crafting.hpp"
 #include "commands.hpp"
 #include "daytime.hpp"
+#include "effects.hpp"
 #include "elytra.hpp"
 #include "fluid.hpp"
 #include "furnace.hpp"
@@ -180,6 +181,7 @@ private:
     Vitals vitals_;
     FallTracker fall_;
     Hunger hunger_;
+    StatusEffects effects_;
     float eating_progress_ = 0.0F;
     Vec3 last_position_{};
     bool flying_ = false;

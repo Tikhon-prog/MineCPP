@@ -36,15 +36,21 @@ struct Vitals {
     float drown_timer = 0.0F;
     float regen_remaining = 0.0F;   // seconds of Regeneration II left (golden apples)
     float regen_timer = 0.0F;
+    float absorption = 0.0F;        // extra health points from the Absorption effect, lost first
+    float damage_scale = 1.0F;      // Resistance: 0.8 for level I ...
 
     [[nodiscard]] bool dead() const { return health <= 0.0F; }
 
-    // Returns the damage actually taken.
+    // Returns the damage actually taken (absorbed points count: the hit still lands).
     float damage(float amount) {
         if (amount <= 0.0F || dead()) return 0.0F;
-        const float taken = std::min(amount, health);
+        float rest = amount * damage_scale;
+        const float soaked = std::min(absorption, rest);
+        absorption -= soaked;
+        rest -= soaked;
+        const float taken = std::min(rest, health);
         health -= taken;
-        return taken;
+        return taken + soaked;
     }
 
     void heal(float amount) { health = std::min(kMaxHealth, health + std::max(0.0F, amount)); }

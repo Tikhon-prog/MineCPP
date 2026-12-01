@@ -412,6 +412,8 @@ void Game::save_player() const {
         furnace.state = state;
         save.furnaces.push_back(furnace);
     }
+    save.effects = effects_.active();
+    save.absorption = vitals_.absorption;
     for (const auto& [key, level] : fluid_.flows()) save.flows.push_back({key[0], key[1], key[2], level});
     const std::filesystem::path path = world_path_.string() + ".player";
     const std::filesystem::path temporary = path.string() + ".tmp";
@@ -442,6 +444,9 @@ void Game::load_player() {
     fall_ = FallTracker{};
     vitals_.reset();
     vitals_.health = save.health;
+    vitals_.absorption = save.absorption;
+    effects_.clear();
+    for (const EffectInstance& effect : save.effects) effects_.add(effect.kind, effect.amplifier, effect.seconds);
     hunger_ = Hunger{};
     hunger_.food = save.food;
     hunger_.saturation = save.saturation;
@@ -464,6 +469,7 @@ void Game::respawn() {
     player_.vertical_velocity = 0.0F;
     player_.grounded = false;
     vitals_.reset();
+    effects_.clear();
     hunger_ = Hunger{};
     eating_progress_ = 0.0F;
     last_position_ = player_.position;
@@ -786,6 +792,7 @@ void Game::update_player(float delta_time, bool input) {
     float speed = 4.317F;                       // walking, blocks per second
     if (sneaking_) speed = 1.31F;
     else if (sprinting_) speed = 5.612F;
+    if (!flying_) speed *= effects_.speed_multiplier();
     if (flying_) speed = ctrl ? 21.6F : 10.9F;
     else if (in_water) speed *= 0.55F;
 
@@ -858,10 +865,20 @@ void Game::update_vitals(float delta_time) {
         else if (sprinting_ && player_.grounded) hunger_.add_exhaustion(moved * 0.1F);
     }
     float taken = 0.0F;
+    vitals_.damage_scale = effects_.damage_scale();
     if (landed_from > 0.0F) taken += vitals_.damage(fall_damage(landed_from));
     taken += vitals_.tick_air(head_in_water(), delta_time);
     taken += hunger_.tick(vitals_, delta_time);
     vitals_.tick_regeneration(delta_time);
+    const StatusEffects::Tick effects = effects_.tick(delta_time);
+    if (effects.exhaustion > 0.0F) hunger_.add_exhaustion(effects.exhaustion);
+    if (effects.poison_damage > 0.0F) {
+        const float spare = std::max(0.0F, vitals_.health - 1.0F);   // poison never kills
+        taken += vitals_.damage(std::min(effects.poison_damage, spare));
+    }
+    for (const EffectKind kind : effects.expired) {
+        if (kind == EffectKind::Absorption) vitals_.absorption = 0.0F;
+    }
     if (taken > 0.0F) damage_flash_ = 0.6F;
     damage_flash_ = std::max(0.0F, damage_flash_ - delta_time * 2.0F);
     if (vitals_.dead() && !use_totem()) {
@@ -1006,6 +1023,18 @@ void Game::update_eating(float delta_time, bool right_held) {
     hunger_.eat(item->food, item->saturation);
     const float regeneration = food_regeneration_seconds(*item);
     if (regeneration > 0.0F) vitals_.add_regeneration(regeneration);
+    for (const EffectInstance& effect : food_effects(*item, mobs_.next_float())) {
+        effects_.add(effect.kind, effect.amplifier, effect.seconds);
+        if (effect.kind == EffectKind::Absorption) vitals_.absorption = std::max(vitals_.absorption, effects_.absorption_points());
+    }
+    if (cures_poison(*item)) effects_.remove(EffectKind::Poison);
+    if (teleports_player(*item)) {
+        // Chorus fruit: a random spot within 8 blocks, standing on the ground if there is any.
+        const float angle = mobs_.next_float() * 6.2831853F;
+        const float distance = 3.0F + mobs_.next_float() * 5.0F;
+        const Vec3 aim{player_.position.x + std::cos(angle) * distance, player_.position.y, player_.position.z + std::sin(angle) * distance};
+        teleport_player(aim);
+    }
     (void)inventory_.take_one(selected_slot_);
 }
 
@@ -1731,7 +1760,7 @@ bool Game::attack_mob() {
     if (!target.hit) return false;
     const GameModeRules rules = rules_for(mode_);
     const ItemInfo* tool = held_item();
-    float damage = tool != nullptr ? tool->attack_damage : 1.0F;
+    float damage = (tool != nullptr ? tool->attack_damage : 1.0F) + effects_.strength_bonus();
     damage *= 0.2F + attack_charge_ * attack_charge_ * 0.8F;
     const bool falling = !player_.grounded && player_.vertical_velocity < 0.0F && !flying_ && !body_in_water();
     const bool critical = attack_charge_ > 0.9F && falling;
@@ -2392,6 +2421,17 @@ void Game::draw_hud() {
         }
     }
 
+    // Active effects, top right: "Speed II 0:30".
+    {
+        float effect_y = 4.0F;
+        for (const EffectInstance& effect : effects_.active()) {
+            const std::string line = effect_name(effect.kind) + " " + roman_level(effect.amplifier) + "  " + format_effect_time(effect.seconds);
+            const bool bad = effect.kind == EffectKind::Poison || effect.kind == EffectKind::Hunger;
+            gui_.text(view_width - 4.0F * static_cast<float>(line.size()) - 6.0F, effect_y, line, bad ? 1.0F : 0.6F, bad ? 0.45F : 1.0F, bad ? 0.45F : 0.7F);
+            effect_y += 9.0F;
+        }
+    }
+
     // Hearts, and air bubbles while swimming.
     if (rules.uses_health) {
         const float row_y = hotbar.bar.y - 10.0F;
@@ -2407,6 +2447,17 @@ void Game::draw_hud() {
                 gui_.rect(heart, 0.15F, 0.0F, 0.0F, 0.9F);
                 if (remaining >= 2.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 7.0F, 7.0F, 0.88F, 0.1F, 0.1F);
                 else if (remaining >= 1.0F) gui_.rect(x + 1.0F, row_y + 1.0F, 3.5F, 7.0F, 0.88F, 0.1F, 0.1F);
+            }
+        }
+        if (vitals_.absorption > 0.0F) {
+            // Golden hearts of the Absorption effect, above the armor row.
+            const float gold_y = row_y - (armor_.points() > 0 ? 20.0F : 10.0F);
+            const int hearts = std::min(10, static_cast<int>(std::ceil(vitals_.absorption / 2.0F)));
+            for (int i = 0; i < hearts; ++i) {
+                const float x = hotbar.bar.x + static_cast<float>(i) * 8.0F;
+                const float remaining = vitals_.absorption - static_cast<float>(i) * 2.0F;
+                gui_.rect(x, gold_y, 9.0F, 9.0F, 0.25F, 0.18F, 0.0F, 0.9F);
+                gui_.rect(x + 1.0F, gold_y + 1.0F, remaining >= 2.0F ? 7.0F : 3.5F, 7.0F, 0.98F, 0.78F, 0.1F);
             }
         }
         if (armor_.points() > 0) {
