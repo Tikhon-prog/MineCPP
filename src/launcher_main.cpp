@@ -33,7 +33,7 @@ void print_help() {
         << "Usage:\n"
         << "  minecpp-launcher                       Interactive menu (play, settings)\n"
         << "  minecpp-launcher versions [options]    List installed Minecraft versions\n"
-        << "  minecpp-launcher install [VERSION|latest|snapshot] [--minecraft-dir PATH] [--threads N] [--verify]\n"
+        << "  minecpp-launcher install [VERSION|latest|snapshot] [--minecraft-dir PATH] [--threads N] [--verify] [--no-java]\n"
         << "                                         Download a version from Mojang (needs curl)\n"
         << "  minecpp-launcher launch [VERSION|latest] [options]\n"
         << "  minecpp-launcher import <client.jar> [options]\n"
@@ -59,9 +59,9 @@ void print_help() {
         << "  minecpp-launcher launch latest --player Steve\n"
         << "  minecpp-launcher launch 1.21.4 --memory 4096 --dry-run\n"
         << "  minecpp-launcher import ~/.minecraft/versions/1.20.4/1.20.4.jar\n\n"
-        << "`install` downloads the version file, client jar, libraries and assets from Mojang's servers\n"
-        << "(checked against their SHA-1) into the Minecraft folder; it needs curl and a Java runtime\n"
-        << "on this computer. The launcher does not sign in: games start in offline mode, so\n"
+        << "`install` downloads the version file, client jar, libraries, assets and the Java runtime the\n"
+        << "version asks for from Mojang's servers (checked against their SHA-1) into the Minecraft\n"
+        << "folder; it needs curl. The launcher does not sign in: games start in offline mode, so\n"
         << "singleplayer and LAN work; online servers need the official launcher.\n";
 }
 
@@ -278,12 +278,13 @@ int command_versions(int argc, char** argv) {
 }
 
 // Downloads a version with curl and prints progress. Returns the exit code.
-int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify) {
+int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify, bool with_java = true) {
     namespace launcher = minecpp::launcher;
     launcher::InstallOptions options;
     options.minecraft_dir = dir;
     options.threads = threads;
     options.check_existing_hashes = verify;
+    options.with_java = with_java;
     std::size_t last_total = 0;
     options.progress = [&last_total](const launcher::InstallProgress& p) {
         if (p.total != last_total) {
@@ -294,6 +295,7 @@ int install_into(const fs::path& dir, const std::string& wanted, int threads, bo
     };
     std::cout << "Installing " << wanted << " into " << dir.string() << " (using curl)...\n";
     const launcher::InstallResult result = launcher::install_version(launcher::curl_fetch, wanted, options);
+    for (const std::string& note : result.notes) std::cout << "  note: " << note << "\n";
     for (const std::string& error : result.errors) std::cerr << "  error: " << error << "\n";
     if (!result.ok) {
         std::cerr << "Install did not finish. Run the same command again to continue where it stopped.\n";
@@ -310,6 +312,7 @@ int command_install(int argc, char** argv) {
     std::string wanted = "latest";
     int threads = 8;
     bool verify = false;
+    bool with_java = true;
     for (int i = 2; i < argc; ++i) {
         const std::string argument = argv[i];
         auto value = [&]() -> std::string {
@@ -317,13 +320,14 @@ int command_install(int argc, char** argv) {
             return argv[++i];
         };
         if (argument == "--minecraft-dir") settings.minecraft_dir = value();
+        else if (argument == "--no-java") with_java = false;
         else if (argument == "--threads") threads = std::clamp(std::stoi(value()), 1, 32);
         else if (argument == "--verify") verify = true;
         else if (argument == "-h" || argument == "--help") { print_help(); return 0; }
         else if (!argument.empty() && argument[0] != '-') wanted = argument;
         else throw std::runtime_error("Unknown option: " + argument);
     }
-    return install_into(resolve_minecraft_dir(settings), wanted, threads, verify);
+    return install_into(resolve_minecraft_dir(settings), wanted, threads, verify, with_java);
 }
 
 int command_launch(int argc, char** argv) {

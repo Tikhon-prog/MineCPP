@@ -185,6 +185,47 @@ std::vector<DownloadItem> plan_asset_downloads(const Json& asset_index) {
     return items;
 }
 
+std::string runtime_platform(const std::string& os_name, bool is_64bit, bool arm) {
+    if (os_name == "windows") return is_64bit ? (arm ? "windows-arm64" : "windows-x64") : "windows-x86";
+    if (os_name == "osx") return arm ? "mac-os-arm64" : "mac-os";
+    if (os_name == "linux") return (is_64bit && !arm) ? "linux" : (is_64bit ? "" : "linux-i386");
+    return "";
+}
+
+bool find_runtime_manifest(const Json& runtime_index, const std::string& platform, const std::string& component,
+                           DownloadItem& manifest) {
+    if (!safe_version_id(component) || !safe_version_id(platform)) return false;
+    const Json& entries = runtime_index[platform][component];
+    if (!entries.is_array() || entries.size() == 0) return false;
+    const Json& m = entries[0]["manifest"];
+    if (!m.is_object() || !allowed_download_url(m["url"].as_string())) return false;
+    manifest.url = m["url"].as_string();
+    manifest.sha1 = m["sha1"].as_string();
+    manifest.size = json_size(m["size"]);
+    manifest.path = fs::path("minecpp-cache") / ("runtime-" + component + "-" + platform + ".json");
+    return true;
+}
+
+std::vector<RuntimeFile> plan_runtime_files(const Json& manifest, const std::string& component, const std::string& platform) {
+    std::vector<RuntimeFile> files;
+    const Json& entries = manifest["files"];
+    if (!entries.is_object() || !safe_version_id(component) || !safe_version_id(platform)) return files;
+    for (std::size_t i = 0; i < entries.keys.size(); ++i) {
+        const std::string& name = entries.keys[i];
+        const Json& entry = entries.items[i];
+        if (entry["type"].as_string() != "file") continue;
+        const Json& raw = entry["downloads"]["raw"];
+        const std::string relative = "runtime/" + component + "/" + platform + "/" + component + "/" + name;
+        if (!raw.is_object() || !allowed_download_url(raw["url"].as_string()) || !safe_relative_path(name) ||
+            !safe_relative_path(relative)) continue;
+        RuntimeFile file;
+        file.item = {raw["url"].as_string(), fs::path(relative), raw["sha1"].as_string(), json_size(raw["size"])};
+        file.executable = entry["executable"].as_bool();
+        files.push_back(std::move(file));
+    }
+    return files;
+}
+
 std::vector<DownloadItem> items_to_fetch(const fs::path& minecraft_dir, const std::vector<DownloadItem>& items, bool check_hash) {
     std::vector<DownloadItem> missing;
     for (const DownloadItem& item : items) {
@@ -285,6 +326,59 @@ void fetch_all(const Fetcher& fetch, const fs::path& root, const std::vector<Dow
 
 }  // namespace
 
+// Fetches the Java runtime a version asks for unless it is already there.
+static void install_java_runtime(const Fetcher& fetch, const std::string& component, const InstallOptions& options,
+                                 const std::string& os, InstallResult& result) {
+    const fs::path root = options.minecraft_dir;
+    const std::string platform = runtime_platform(os, options.is_64bit, options.is_arm);
+    if (platform.empty() || !safe_version_id(component)) {
+        result.notes.push_back("Mojang has no Java runtime for this system; install Java yourself.");
+        return;
+    }
+    const fs::path java_home = root / "runtime" / component / platform / component;
+    const std::string exe = os == "windows" ? "java.exe" : "java";
+    std::error_code ignored;
+    const bool have_java = fs::is_regular_file(java_home / "bin" / exe, ignored);
+    if (have_java && !options.check_existing_hashes) {
+        ++result.already_present;
+        return;
+    }
+
+    std::string error;
+    const fs::path index_path = root / "minecpp-cache" / "java-runtimes.json";
+    fs::create_directories(index_path.parent_path(), ignored);
+    if (!fetch(kRuntimeIndexUrl, index_path, error)) {
+        result.errors.push_back("Cannot get the Java runtime list: " + error);
+        return;
+    }
+    DownloadItem manifest_item;
+    std::vector<RuntimeFile> files;
+    try {
+        if (!find_runtime_manifest(parse_json(read_text_file(index_path)), platform, component, manifest_item)) {
+            result.notes.push_back("Mojang's list has no Java runtime '" + component + "' for " + platform + "; install Java yourself.");
+            return;
+        }
+        if (!fetch_item(fetch, root, manifest_item, error)) {
+            result.errors.push_back("Cannot get the Java runtime manifest: " + error);
+            return;
+        }
+        files = plan_runtime_files(parse_json(read_text_file(root / manifest_item.path)), component, platform);
+    } catch (const std::exception& e) {
+        result.errors.push_back(std::string("The Java runtime list is not valid JSON: ") + e.what());
+        return;
+    }
+    std::vector<DownloadItem> all_items;
+    for (const RuntimeFile& file : files) all_items.push_back(file.item);
+    const std::vector<DownloadItem> missing = items_to_fetch(root, all_items, options.check_existing_hashes);
+    result.already_present += all_items.size() - missing.size();
+    fetch_all(fetch, root, missing, options, 0, missing.size(), result);
+    for (const RuntimeFile& file : files) {
+        if (!file.executable) continue;
+        fs::permissions(root / file.item.path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                        fs::perm_options::add, ignored);
+    }
+}
+
 InstallResult install_version(const Fetcher& fetch, const std::string& wanted, const InstallOptions& options) {
     InstallResult result;
     const fs::path root = options.minecraft_dir;
@@ -356,6 +450,8 @@ InstallResult install_version(const Fetcher& fetch, const std::string& wanted, c
             result.errors.push_back(std::string("The asset index is not valid JSON: ") + e.what());
         }
     }
+    const std::string component = version["javaVersion"]["component"].as_string();
+    if (options.with_java && !component.empty()) install_java_runtime(fetch, component, options, os, result);
     result.ok = result.errors.empty();
     return result;
 }

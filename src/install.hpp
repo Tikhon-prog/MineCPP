@@ -23,6 +23,9 @@ namespace minecpp::launcher {
 
 inline constexpr const char* kVersionManifestUrl = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 inline constexpr const char* kAssetServer = "https://resources.download.minecraft.net/";
+// Mojang's list of Java runtimes per platform (the address is written from memory).
+inline constexpr const char* kRuntimeIndexUrl =
+    "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 struct DownloadItem {
     std::string url;
@@ -64,6 +67,24 @@ std::vector<DownloadItem> plan_version_downloads(const Json& version, const std:
 // One item per asset object of an asset index file (assets/objects/<xx>/<hash>).
 std::vector<DownloadItem> plan_asset_downloads(const Json& asset_index);
 
+// Mojang's platform key for the Java runtime list: "linux", "windows-x64", "mac-os", "mac-os-arm64".
+// Empty when Mojang ships no runtime for this system (then a system Java is needed).
+std::string runtime_platform(const std::string& os_name, bool is_64bit, bool arm);
+
+// The manifest of one runtime component (e.g. "java-runtime-delta") for a platform, from the list.
+// False when it is not there. The item's path is inside minecpp-cache/.
+bool find_runtime_manifest(const Json& runtime_index, const std::string& platform, const std::string& component,
+                           DownloadItem& manifest);
+
+struct RuntimeFile {
+    DownloadItem item;
+    bool executable = false;
+};
+
+// Files of a runtime manifest (directories and links are not listed), placed where the launcher
+// looks for them: runtime/<component>/<platform>/<component>/<file>.
+std::vector<RuntimeFile> plan_runtime_files(const Json& manifest, const std::string& component, const std::string& platform);
+
 // The items that are missing or differ from the expected size / hash.
 std::vector<DownloadItem> items_to_fetch(const std::filesystem::path& minecraft_dir, const std::vector<DownloadItem>& items,
                                          bool check_hash);
@@ -75,6 +96,15 @@ using Fetcher = std::function<bool(const std::string& url, const std::filesystem
 // The real transfer: runs curl without a shell. Fails with a clear message when curl is missing.
 bool curl_fetch(const std::string& url, const std::filesystem::path& destination, std::string& error);
 
+// True when this program was built for an ARM processor.
+constexpr bool host_is_arm() {
+#if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
+    return true;
+#else
+    return false;
+#endif
+}
+
 struct InstallProgress {
     std::size_t done = 0;
     std::size_t total = 0;
@@ -85,8 +115,10 @@ struct InstallOptions {
     std::filesystem::path minecraft_dir;
     std::string os_name;            // empty = this machine
     bool is_64bit = true;
+    bool is_arm = host_is_arm();
     int threads = 8;
     bool check_existing_hashes = false;   // re-hash files that are already there
+    bool with_java = true;                // also fetch the Java runtime the version asks for
     std::function<void(const InstallProgress&)> progress;
 };
 
@@ -96,6 +128,7 @@ struct InstallResult {
     std::size_t downloaded = 0;
     std::size_t already_present = 0;
     std::vector<std::string> errors;
+    std::vector<std::string> notes;   // not fatal, e.g. "no Java runtime for this system"
 };
 
 // Installs `wanted` ("latest", "snapshot" or an id). Never throws for network problems: see `errors`.

@@ -226,6 +226,74 @@ int main() {
     result = install_version(dead, "latest", options);
     CHECK(!result.ok && result.errors.size() == 1 && result.errors[0].find("offline") != std::string::npos);
 
+    // Java runtime: platform keys, manifest lookup, file plan.
+    CHECK(runtime_platform("linux", true, false) == "linux" && runtime_platform("linux", true, true).empty());
+    CHECK(runtime_platform("windows", true, false) == "windows-x64" && runtime_platform("osx", true, true) == "mac-os-arm64");
+    CHECK(runtime_platform("osx", true, false) == "mac-os" && runtime_platform("plan9", true, false).empty());
+    const std::string java_bin = "JAVABIN";
+    const std::string modules = "MODULES";
+    const std::string rt_manifest = R"({"files": {
+        "bin": {"type": "directory"},
+        "bin/java": {"type": "file", "executable": true, "downloads": {"raw": {"sha1": ")" + sha1_hex(java_bin) +
+                                    R"(", "size": 7, "url": "https://piston-data.mojang.com/rt/java"}}},
+        "lib/modules": {"type": "file", "executable": false, "downloads": {"raw": {"sha1": ")" + sha1_hex(modules) +
+                                    R"(", "size": 7, "url": "https://piston-data.mojang.com/rt/modules"}}},
+        "legal/license": {"type": "link", "target": "../x"},
+        "../evil": {"type": "file", "downloads": {"raw": {"sha1": "aa", "url": "https://piston-data.mojang.com/rt/evil"}}},
+        "bad/url": {"type": "file", "downloads": {"raw": {"sha1": "aa", "url": "https://evil.example.com/x"}}}}})";
+    const std::vector<RuntimeFile> rt_files = plan_runtime_files(parse_json(rt_manifest), "jre-test", "linux");
+    CHECK(rt_files.size() == 2);
+    CHECK(rt_files[0].item.path.generic_string() == "runtime/jre-test/linux/jre-test/bin/java" && rt_files[0].executable);
+    CHECK(rt_files[1].item.path.generic_string() == "runtime/jre-test/linux/jre-test/lib/modules" && !rt_files[1].executable);
+    CHECK(plan_runtime_files(parse_json(rt_manifest), "../x", "linux").empty());
+    const std::string rt_index = R"({"linux": {"jre-test": [{"manifest": {"sha1": ")" + sha1_hex(rt_manifest) + R"(", "size": )" +
+                                 std::to_string(rt_manifest.size()) + R"(, "url": "https://piston-data.mojang.com/rt/manifest.json"}}]}, "windows-x64": {}})";
+    DownloadItem rt_item;
+    CHECK(find_runtime_manifest(parse_json(rt_index), "linux", "jre-test", rt_item) && rt_item.url == "https://piston-data.mojang.com/rt/manifest.json");
+    CHECK(!find_runtime_manifest(parse_json(rt_index), "linux", "nope", rt_item));
+    CHECK(!find_runtime_manifest(parse_json(rt_index), "mac-os", "jre-test", rt_item));
+    CHECK(!find_runtime_manifest(parse_json(rt_index), "linux", "../x", rt_item));
+
+    // Installing with a runtime.
+    {
+        fs::remove_all(root);
+        const std::string java_version = "{\"javaVersion\": {\"component\": \"jre-test\", \"majorVersion\": 21}, " + version_text.substr(1);
+        server[kVersionManifestUrl] = R"({"latest": {"release": "9.9", "snapshot": "9.9"}, "versions": [{"id": "9.9", "type": "release", "url": "https://piston-meta.mojang.com/v9.9.json", "sha1": ")" +
+                                      sha1_hex(java_version) + R"("}]})";
+        server["https://piston-meta.mojang.com/v9.9.json"] = java_version;
+        server[kRuntimeIndexUrl] = rt_index;
+        server["https://piston-data.mojang.com/rt/manifest.json"] = rt_manifest;
+        server["https://piston-data.mojang.com/rt/java"] = java_bin;
+        server["https://piston-data.mojang.com/rt/modules"] = modules;
+        options.os_name = "linux";
+        options.is_arm = false;
+        result = install_version(fake, "9.9", options);
+        CHECK(result.ok && result.errors.empty() && result.notes.empty());
+        const fs::path home = root / "runtime/jre-test/linux/jre-test";
+        CHECK(read_all(home / "bin/java") == java_bin && read_all(home / "lib/modules") == modules);
+#ifndef _WIN32
+        CHECK((fs::status(home / "bin/java").permissions() & fs::perms::owner_exec) != fs::perms::none);
+#endif
+        // Again: the runtime is already there, so only the version list is fetched.
+        calls = 0;
+        result = install_version(fake, "9.9", options);
+        CHECK(result.ok && result.downloaded == 0 && calls == 1);
+
+        // Switched off: no runtime folder.
+        fs::remove_all(root);
+        options.with_java = false;
+        result = install_version(fake, "9.9", options);
+        CHECK(result.ok && !fs::exists(root / "runtime"));
+        options.with_java = true;
+
+        // A system Mojang has no runtime for: a note, not an error.
+        fs::remove_all(root);
+        options.os_name = "osx";
+        result = install_version(fake, "9.9", options);
+        CHECK(result.ok && result.notes.size() == 1 && !fs::exists(root / "runtime"));
+        options.os_name = "linux";
+    }
+
     // The real fetcher refuses hosts off the list before starting anything.
     std::string error;
     CHECK(!curl_fetch("https://evil.example.com/x", root / "x", error) && error.find("not allowed") != std::string::npos);
