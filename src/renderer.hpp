@@ -8,6 +8,7 @@
 #include "commands.hpp"
 #include "daytime.hpp"
 #include "elytra.hpp"
+#include "fluid.hpp"
 #include "furnace.hpp"
 #include "item_entity.hpp"
 #include "math.hpp"
@@ -158,6 +159,7 @@ private:
     [[nodiscard]] bool raycast(BlockPos& hit, BlockPos& previous) const;
     [[nodiscard]] bool raycast_liquid(BlockPos& hit) const;   // first block that is not air, water included
     void use_held_on_block(const GameModeRules& rules);       // axe, hoe, shovel, buckets
+    void update_fluid(float delta_time);                      // flowing water, 4 steps a second
     void exchange_held(const char* item_key);                 // one held item becomes another
     [[nodiscard]] bool block_overlaps_player(BlockPos position) const;
     [[nodiscard]] bool move_axis(int axis, float delta, bool no_clip, bool edge_guard);
@@ -194,6 +196,8 @@ private:
     Station station_ = Station::None;
     BlockPos station_pos_{};
     Furnaces furnaces_;
+    Fluid fluid_;
+    float fluid_timer_ = 0.0F;
     WorldClock clock_;
     CraftingBook crafting_ = CraftingBook::vanilla();
     ItemEntities item_entities_;

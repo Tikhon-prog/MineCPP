@@ -44,6 +44,7 @@ struct PlayerSave {
     std::array<BlockSlot, 36> inventory{};
     std::array<BlockSlot, 4> armor{};
     std::vector<SavedFurnace> furnaces;
+    std::vector<std::array<int, 4>> flows;   // x, y, z, level of flowing water
 };
 
 // "-" = empty, "b:<block id>:<count>" = a block, "i:<key>:<count>:<damage>:<charged>" = an item.
@@ -146,6 +147,9 @@ inline std::string serialize_player(const PlayerSave& save) {
             << format_float(f.state.burn_total) << ' ' << format_float(f.state.progress) << ' ' << encode_slot(f.state.input)
             << ' ' << encode_slot(f.state.fuel) << ' ' << encode_slot(f.state.output) << '\n';
     }
+    for (const std::array<int, 4>& flow : save.flows) {
+        out << "flow " << flow[0] << ' ' << flow[1] << ' ' << flow[2] << ' ' << flow[3] << '\n';
+    }
     return out.str();
 }
 
@@ -161,6 +165,7 @@ inline bool parse_player(std::string_view text, PlayerSave& out) {
     save.inventory = {};
     save.armor = {};
     save.furnaces.clear();
+    save.flows.clear();
     while (std::getline(in, line)) {
         std::istringstream words(line);
         std::string key;
@@ -197,6 +202,11 @@ inline bool parse_player(std::string_view text, PlayerSave& out) {
             if (!decode_slot(a[1], slot)) continue;
             if (key == "slot") save.inventory[static_cast<std::size_t>(index)] = slot;
             else save.armor[static_cast<std::size_t>(index)] = slot;
+        } else if (key == "flow" && a.size() >= 4) {
+            std::array<int, 4> flow{};
+            bool ok = true;
+            for (std::size_t i = 0; i < 4; ++i) ok = ok && detail::parse_int(a[i], flow[i]);
+            if (ok && flow[3] >= 1 && flow[3] <= 7) save.flows.push_back(flow);
         } else if (key == "furnace" && a.size() >= 9) {
             SavedFurnace furnace;
             if (!detail::parse_int(a[0], furnace.x) || !detail::parse_int(a[1], furnace.y) || !detail::parse_int(a[2], furnace.z)) continue;

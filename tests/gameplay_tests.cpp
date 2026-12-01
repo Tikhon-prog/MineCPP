@@ -7,6 +7,7 @@
 #include "mobs.hpp"
 #include "projectiles.hpp"
 #include "font.hpp"
+#include "fluid.hpp"
 #include "furnace.hpp"
 #include "gamemode.hpp"
 #include "item_data.hpp"
@@ -18,6 +19,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -1091,6 +1093,7 @@ int main() {
         furnace.state.burn_total = 80.0F;
         furnace.state.progress = 4.25F;
         save.furnaces.push_back(furnace);
+        save.flows.push_back({3, 64, -2, 5});
 
         const std::string text = serialize_player(save);
         PlayerSave back;
@@ -1105,6 +1108,7 @@ int main() {
         CHECK(back.furnaces.size() == 1 && back.furnaces[0].x == -4 && back.furnaces[0].y == 65 && back.furnaces[0].z == 8);
         CHECK(back.furnaces[0].state.input.count == 3 && back.furnaces[0].state.fuel.count == 2 && back.furnaces[0].state.output.count == 1);
         CHECK(back.furnaces[0].state.burn_left == 55.5F && back.furnaces[0].state.burn_total == 80.0F && back.furnaces[0].state.progress == 4.25F);
+        CHECK(back.flows.size() == 1 && back.flows[0][0] == 3 && back.flows[0][1] == 64 && back.flows[0][2] == -2 && back.flows[0][3] == 5);
         CHECK(serialize_player(back) == text);   // stable
 
         // Forgiving: bad lines are skipped, values are clamped, the header is required.
@@ -1121,12 +1125,16 @@ int main() {
             "slot 2 i:ghost:1:0:0\n"
             "slot 1 b:3:5\n"
             "look 10 123\n"
+            "flow 1 2 3 9\n"
+            "flow 1 2 3 4\n"
+            "flow 1 2\n"
             "unknown line here\n";
         CHECK(parse_player(messy, rough));
         CHECK(rough.position.x == 5.0F && rough.position.y == 6.0F && rough.position.z == 7.0F);
         CHECK(rough.health == 1.0F && rough.food == 20.0F && rough.saturation == 0.0F);   // never saved dead
         CHECK(rough.selected == 8 && rough.pitch == 90.0F && rough.yaw == 10.0F);
         CHECK(rough.inventory[1].count == 5 && rough.inventory[2].empty());
+        CHECK(rough.flows.size() == 1 && rough.flows[0][3] == 4);   // a level above 7 and a short line are skipped
     }
 
     // Chat commands.
@@ -1185,6 +1193,121 @@ int main() {
         BlockSlot slot;
         CHECK(resolve_stack("Dirt Path", 3, slot) && slot.block == Block::DirtPath && slot.count == 3);
         CHECK(!resolve_stack("", 1, slot) && !resolve_stack("water_that_is_not", 1, slot));
+    }
+
+    // Flowing water on a small grid world.
+    {
+        struct Grid {
+            std::map<std::array<int, 3>, FluidCell> cells;   // default Air
+            FluidCell get(int x, int y, int z) const {
+                if (y < -1 || y > 20 || x < -12 || x > 12 || z < -12 || z > 12) return FluidCell::Solid;   // walls of the box
+                const auto it = cells.find({x, y, z});
+                return it == cells.end() ? FluidCell::Air : it->second;
+            }
+        };
+        auto run = [](Fluid& fluid, Grid& grid) {
+            int rounds = 0;
+            while (fluid.pending() > 0 && rounds < 5000) {
+                fluid.update([&](int x, int y, int z) { return grid.get(x, y, z); },
+                             [&](int x, int y, int z, bool water) { grid.cells[{x, y, z}] = water ? FluidCell::Water : FluidCell::Air; }, 16);
+                ++rounds;
+            }
+            return rounds < 5000;
+        };
+        auto floor_at = [](Grid& grid, int y) {
+            for (int x = -12; x <= 12; ++x) {
+                for (int z = -12; z <= 12; ++z) grid.cells[{x, y, z}] = FluidCell::Solid;
+            }
+        };
+
+        // A source on a floor spreads 7 blocks, one level lower per block.
+        {
+            Grid grid;
+            Fluid fluid;
+            floor_at(grid, 0);
+            grid.cells[{0, 1, 0}] = FluidCell::Water;
+            fluid.poke(0, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(fluid.level(0, 1, 0) == 0);   // the source itself is not a flow
+            CHECK(fluid.level(1, 1, 0) == 7 && fluid.level(0, 1, -1) == 7);
+            CHECK(fluid.level(3, 1, 2) == 3);   // 5 blocks away
+            CHECK(fluid.level(7, 1, 0) == 1 && grid.get(7, 1, 0) == FluidCell::Water);
+            CHECK(grid.get(8, 1, 0) == FluidCell::Air && fluid.level(8, 1, 0) == 0);
+            CHECK(grid.get(0, 2, 0) == FluidCell::Air);   // water does not climb
+            CHECK(fluid.update([](int, int, int) { return FluidCell::Air; }, [](int, int, int, bool) {}) == 0);   // nothing queued
+
+            // Take the source away: everything dries up again.
+            grid.cells[{0, 1, 0}] = FluidCell::Air;
+            fluid.poke(0, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(fluid.flows().empty());
+            for (int x = -9; x <= 9; ++x) {
+                for (int z = -9; z <= 9; ++z) CHECK(grid.get(x, 1, z) == FluidCell::Air);
+            }
+        }
+
+        // A waterfall: falls straight down at full level, then spreads along the floor.
+        {
+            Grid grid;
+            Fluid fluid;
+            floor_at(grid, 0);
+            grid.cells[{0, 5, 0}] = FluidCell::Water;
+            fluid.poke(0, 5, 0);
+            CHECK(run(fluid, grid));
+            for (int y = 1; y <= 4; ++y) CHECK(grid.get(0, y, 0) == FluidCell::Water && fluid.level(0, y, 0) == 7);
+            CHECK(fluid.level(1, 1, 0) == 6 && fluid.level(2, 1, 0) == 5);   // spreads at the bottom
+            CHECK(grid.get(1, 3, 0) == FluidCell::Air);                       // and not on the way down
+            CHECK(grid.get(1, 5, 0) == FluidCell::Air);   // a source over a falling column does not spread
+        }
+
+        // Walls stop it; a gap lets it through.
+        {
+            Grid grid;
+            Fluid fluid;
+            floor_at(grid, 0);
+            for (int z = -12; z <= 12; ++z) {
+                grid.cells[{3, 1, z}] = FluidCell::Solid;
+                grid.cells[{3, 2, z}] = FluidCell::Solid;
+            }
+            grid.cells[{0, 1, 0}] = FluidCell::Water;
+            fluid.poke(0, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(grid.get(2, 1, 0) == FluidCell::Water && grid.get(4, 1, 0) == FluidCell::Air);
+            grid.cells[{3, 1, 0}] = FluidCell::Air;   // knock out one block
+            fluid.poke(3, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(grid.get(3, 1, 0) == FluidCell::Water && grid.get(4, 1, 0) == FluidCell::Water &&
+                  fluid.level(3, 1, 0) == 5 && fluid.level(4, 1, 0) == 4);
+        }
+
+        // Water over a hole in the floor falls through; a solid block placed into a flow drops its entry.
+        {
+            Grid grid;
+            Fluid fluid;
+            floor_at(grid, 0);
+            floor_at(grid, -1);
+            grid.cells[{2, 0, 0}] = FluidCell::Air;   // a one block hole
+            grid.cells[{0, 1, 0}] = FluidCell::Water;
+            fluid.poke(0, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(grid.get(2, 0, 0) == FluidCell::Water && fluid.level(2, 0, 0) == 7);
+            CHECK(fluid.level(1, 1, 0) == 7 && fluid.level(2, 1, 0) == 6);
+            grid.cells[{1, 1, 0}] = FluidCell::Solid;
+            fluid.poke(1, 1, 0);
+            CHECK(run(fluid, grid));
+            CHECK(fluid.level(1, 1, 0) == 0);
+        }
+
+        // Restoring a saved flow, and out of range levels are ignored.
+        {
+            Fluid fluid;
+            fluid.restore(1, 2, 3, 4);
+            fluid.restore(1, 2, 4, 0);
+            fluid.restore(1, 2, 5, 9);
+            CHECK(fluid.level(1, 2, 3) == 4 && fluid.level(1, 2, 4) == 0 && fluid.level(1, 2, 5) == 0 && fluid.flows().size() == 1);
+            fluid.clear();
+            CHECK(fluid.flows().empty() && fluid.pending() == 0);
+        }
     }
 
     std::cout << "gameplay tests passed\n";

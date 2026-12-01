@@ -412,6 +412,7 @@ void Game::save_player() const {
         furnace.state = state;
         save.furnaces.push_back(furnace);
     }
+    for (const auto& [key, level] : fluid_.flows()) save.flows.push_back({key[0], key[1], key[2], level});
     const std::filesystem::path path = world_path_.string() + ".player";
     const std::filesystem::path temporary = path.string() + ".tmp";
     {
@@ -453,6 +454,8 @@ void Game::load_player() {
     }
     furnaces_.clear();
     for (const SavedFurnace& furnace : save.furnaces) furnaces_.at(furnace.x, furnace.y, furnace.z) = furnace.state;
+    fluid_.clear();
+    for (const std::array<int, 4>& flow : save.flows) fluid_.restore(flow[0], flow[1], flow[2], flow[3]);
     std::cout << "Loaded the player from " << path.string() << '\n';
 }
 
@@ -933,12 +936,16 @@ void Game::use_held_on_block(const GameModeRules& rules) {
     const Block in_front = has_target_ ? world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z) : Block::Stone;
     switch (bucket_action(*item, looked_at, in_front)) {
         case BucketAction::Fill:
-            if (world_.set_block(seen.x, seen.y, seen.z, Block::Air)) exchange_held("water_bucket");
+            if (fluid_.level(seen.x, seen.y, seen.z) > 0) break;   // flowing water cannot be scooped up
+            if (world_.set_block(seen.x, seen.y, seen.z, Block::Air)) {
+                exchange_held("water_bucket");
+                fluid_.poke(seen.x, seen.y, seen.z);
+            }
             break;
         case BucketAction::Empty:
-            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, Block::Water) &&
-                !rules.infinite_blocks) {
-                exchange_held("bucket");
+            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, Block::Water)) {
+                fluid_.poke(target_previous_.x, target_previous_.y, target_previous_.z);
+                if (!rules.infinite_blocks) exchange_held("bucket");
             }
             break;
         case BucketAction::None: break;
@@ -964,6 +971,7 @@ void Game::break_block(BlockPos position) {
     const Block block = world_.get_block(position.x, position.y, position.z);
     const ItemInfo* tool = held_item();
     if (!world_.set_block(position.x, position.y, position.z, Block::Air)) return;
+    fluid_.poke(position.x, position.y, position.z);
     if (block == Block::Furnace) {
         for (const BlockSlot& stack : furnaces_.remove(position.x, position.y, position.z)) {
             item_entities_.spawn_block_drop(stack, position.x, position.y, position.z, ++drop_counter_ * 2654435761U);
@@ -1074,9 +1082,9 @@ void Game::handle_block_interaction(float delta_time) {
         if (!slot.empty() && !slot.is_item() &&
             !is_solid(world_.get_block(target_previous_.x, target_previous_.y, target_previous_.z)) &&
             !block_overlaps_player(target_previous_)) {
-            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, slot.block) &&
-                !rules.infinite_blocks) {
-                (void)inventory_.take_one(selected_slot_);
+            if (world_.set_block(target_previous_.x, target_previous_.y, target_previous_.z, slot.block)) {
+                fluid_.poke(target_previous_.x, target_previous_.y, target_previous_.z);
+                if (!rules.infinite_blocks) (void)inventory_.take_one(selected_slot_);
             }
         }
     }
@@ -1451,6 +1459,20 @@ void Game::update_pause_menu() {
     apply_pause_result(pause_activate(static_cast<PauseItem>(pause_index_), direction, settings_, mode_));
 }
 
+void Game::update_fluid(float delta_time) {
+    fluid_timer_ += delta_time;
+    if (fluid_timer_ < 0.25F) return;
+    fluid_timer_ = 0.0F;
+    fluid_.update(
+        [this](int x, int y, int z) {
+            if (y < 0 || y >= kWorldHeight || !world_.is_chunk_loaded(x, z)) return FluidCell::Solid;
+            const Block block = world_.get_block(x, y, z);
+            if (block == Block::Water) return FluidCell::Water;
+            return is_solid(block) ? FluidCell::Solid : FluidCell::Air;
+        },
+        [this](int x, int y, int z, bool water) { (void)world_.set_block(x, y, z, water ? Block::Water : Block::Air); }, 64);
+}
+
 void Game::open_chat(const std::string& initial) {
     chat_input_ = initial;
     chat_history_pos_ = -1;
@@ -1627,6 +1649,7 @@ void Game::update(float delta_time) {
     update_vitals(delta_time);
     update_item_entities(delta_time);
     furnaces_.update(delta_time);
+    update_fluid(delta_time);
     clock_.advance(delta_time);
     update_mobs(delta_time);
     update_projectiles(delta_time);

@@ -19,7 +19,7 @@ The `minecpp` sandbox now has game modes, water, a full in-game menu and the usu
 
 Keys: W A S D, Space (jump / swim up / fly up; twice = fly in creative), Shift (sneak, stops at edges / fly down), Ctrl or W twice (sprint), left click hold (break), right click (place), middle click (pick block), wheel or 1–9 (hotbar), Q (drop one, Ctrl+Q stack), E (inventory; creative has a block palette), F1 hide HUD, F2 screenshot to `minecpp-data/screenshots/`, F3 debug text, F4 next game mode, F5 camera (first / back / front), F11 fullscreen, V vsync, `[` `]` FOV, `-` `=` mouse sensitivity.
 
-Water fills hollows up to sea level, is not solid, blends over the world and lets you swim with Space. It does not flow yet. The hotbar has 9 slots with counts; if your jar has the 1.20.2+ HUD sprites (`textures/gui/sprites/hud`) they are used for the hotbar, hearts and air bubbles, otherwise a flat HUD is drawn. Text uses a built-in 3×5 pixel font.
+Water fills hollows up to sea level, is not solid, blends over the world and lets you swim with Space. It flows when its surroundings change (a broken block next to the sea, a bucket): it falls, spreads up to 7 blocks and dries up without a source. The hotbar has 9 slots with counts; if your jar has the 1.20.2+ HUD sprites (`textures/gui/sprites/hud`) they are used for the hotbar, hearts and air bubbles, otherwise a flat HUD is drawn. Text uses a built-in 3×5 pixel font.
 
 ## Drops, crafting, mobs and combat (0.7.0 - 0.8.0)
 
@@ -33,7 +33,7 @@ Water fills hollows up to sea level, is not solid, blends over the world and let
 - Chat: T or / opens it. Commands: /help, /gamemode, /time set day|noon|night|midnight|N, /give ITEM [N], /clear, /kill, /tp X Y Z (~ = relative), /summon pig|zombie, /seed.
 - New blocks: planks, cobblestone, crafting table, furnace, coal and iron ore (generated underground), gravel, farmland, dirt path, stripped log. Stone drops cobblestone, ores drop coal / raw iron (iron needs a stone pickaxe).
 - Right click a crafting table (3x3 grid) or a furnace (input, fuel, output; 10 s per item, coal burns 80 s). Sneak while right clicking to place a block against them instead. Breaking a furnace drops its contents.
-- Axe strips logs, hoe tills grass and dirt, shovel makes paths, a bucket picks up and pours water (it does not flow yet).
+- Axe strips logs, hoe tills grass and dirt, shovel makes paths, a bucket picks up and pours water (it flows).
 - Bow, crossbow, trident, snowball, egg and ender pearl fly and hit mobs; arrows can be picked up again. Shield and totem work; elytra glides (jump twice), mace smashes when falling, swords sweep, armor wears out, a compass shows the spawn direction.
 
 ## Items, tools, food and armor (0.6.0)
