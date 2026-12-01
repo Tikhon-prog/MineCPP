@@ -1,8 +1,10 @@
 #include "jar_importer.hpp"
+#include "install.hpp"
 #include "jar_locator.hpp"
 #include "launch.hpp"
 #include "launcher_settings.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -27,10 +29,12 @@ namespace {
 
 void print_help() {
     std::cout
-        << "MineCPP Launcher 0.4.0 — starts Minecraft: Java Edition installed by the official launcher\n\n"
+        << "MineCPP Launcher 0.5.0 — installs and starts Minecraft: Java Edition\n\n"
         << "Usage:\n"
         << "  minecpp-launcher                       Interactive menu (play, settings)\n"
         << "  minecpp-launcher versions [options]    List installed Minecraft versions\n"
+        << "  minecpp-launcher install [VERSION|latest|snapshot] [--minecraft-dir PATH] [--threads N] [--verify]\n"
+        << "                                         Download a version from Mojang (needs curl)\n"
         << "  minecpp-launcher launch [VERSION|latest] [options]\n"
         << "  minecpp-launcher import <client.jar> [options]\n"
         << "  minecpp-launcher list [options]        List imported versions\n"
@@ -55,9 +59,10 @@ void print_help() {
         << "  minecpp-launcher launch latest --player Steve\n"
         << "  minecpp-launcher launch 1.21.4 --memory 4096 --dry-run\n"
         << "  minecpp-launcher import ~/.minecraft/versions/1.20.4/1.20.4.jar\n\n"
-        << "The launcher downloads nothing and does not sign in. Install and start a version once\n"
-        << "with the official Minecraft launcher so its libraries and assets exist. Games start in\n"
-        << "offline mode: singleplayer and LAN work; online servers need the official launcher.\n";
+        << "`install` downloads the version file, client jar, libraries and assets from Mojang's servers\n"
+        << "(checked against their SHA-1) into the Minecraft folder; it needs curl and a Java runtime\n"
+        << "on this computer. The launcher does not sign in: games start in offline mode, so\n"
+        << "singleplayer and LAN work; online servers need the official launcher.\n";
 }
 
 struct CommonOptions {
@@ -187,13 +192,13 @@ int launch_version(const minecpp::LauncherSettings& settings, std::string versio
     std::error_code error;
     if (minecraft_dir.empty() || !fs::is_directory(minecraft_dir, error)) {
         throw std::runtime_error("Minecraft folder not found: '" + minecraft_dir.string() +
-                                 "'. Install Minecraft with the official launcher, or set --minecraft-dir.");
+                                 "'. Run `minecpp-launcher install` to download a version, or set --minecraft-dir.");
     }
     if (version.empty() || version == "latest") {
         const std::vector<std::string> versions = launcher::installed_versions(minecraft_dir);
         if (versions.empty()) {
             throw std::runtime_error("No installed versions in " + (minecraft_dir / "versions").string() +
-                                     ". Start a version once in the official launcher first.");
+                                     ". Run `minecpp-launcher install latest` to download one.");
         }
         version = versions.front();
     }
@@ -270,6 +275,55 @@ int command_versions(int argc, char** argv) {
     std::cout << "Installed versions in " << dir.string() << ":\n";
     for (const std::string& id : versions) std::cout << "  " << id << "\n";
     return 0;
+}
+
+// Downloads a version with curl and prints progress. Returns the exit code.
+int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify) {
+    namespace launcher = minecpp::launcher;
+    launcher::InstallOptions options;
+    options.minecraft_dir = dir;
+    options.threads = threads;
+    options.check_existing_hashes = verify;
+    std::size_t last_total = 0;
+    options.progress = [&last_total](const launcher::InstallProgress& p) {
+        if (p.total != last_total) {
+            last_total = p.total;
+            std::cout << "  " << p.total << " files to fetch\n";
+        }
+        if (p.done % 100 == 0 || p.done == p.total) std::cout << "  " << p.done << "/" << p.total << "\n" << std::flush;
+    };
+    std::cout << "Installing " << wanted << " into " << dir.string() << " (using curl)...\n";
+    const launcher::InstallResult result = launcher::install_version(launcher::curl_fetch, wanted, options);
+    for (const std::string& error : result.errors) std::cerr << "  error: " << error << "\n";
+    if (!result.ok) {
+        std::cerr << "Install did not finish. Run the same command again to continue where it stopped.\n";
+        return 1;
+    }
+    std::cout << "Installed " << result.version_id << ": " << result.downloaded << " files downloaded, " << result.already_present
+              << " already there.\nStart it with: minecpp-launcher launch " << result.version_id << "\n";
+    return 0;
+}
+
+int command_install(int argc, char** argv) {
+    const std::string config = "minecpp-launcher.cfg";
+    minecpp::LauncherSettings settings = minecpp::load_launcher_settings(config).settings;
+    std::string wanted = "latest";
+    int threads = 8;
+    bool verify = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string argument = argv[i];
+        auto value = [&]() -> std::string {
+            if (i + 1 >= argc) throw std::runtime_error("Missing value after " + argument);
+            return argv[++i];
+        };
+        if (argument == "--minecraft-dir") settings.minecraft_dir = value();
+        else if (argument == "--threads") threads = std::clamp(std::stoi(value()), 1, 32);
+        else if (argument == "--verify") verify = true;
+        else if (argument == "-h" || argument == "--help") { print_help(); return 0; }
+        else if (!argument.empty() && argument[0] != '-') wanted = argument;
+        else throw std::runtime_error("Unknown option: " + argument);
+    }
+    return install_into(resolve_minecraft_dir(settings), wanted, threads, verify);
 }
 
 int command_launch(int argc, char** argv) {
@@ -398,15 +452,16 @@ int interactive_menu(const fs::path& config) {
     for (;;) {
         const fs::path dir = resolve_minecraft_dir(settings);
         const std::vector<std::string> versions = minecpp::launcher::installed_versions(dir);
-        std::cout << "\n== MineCPP Launcher 0.4.0 ==\n"
+        std::cout << "\n== MineCPP Launcher 0.5.0 ==\n"
                   << "Minecraft folder: " << dir.string() << "\n"
                   << "Installed versions: " << versions.size()
-                  << (versions.empty() ? "  (install one with the official launcher first)" : "") << "\n"
+                  << (versions.empty() ? "  (use 5 to download one)" : "") << "\n"
                   << "Player: " << settings.player_name << "\n\n"
                   << "  1) Play\n"
                   << "  2) Choose version\n"
                   << "  3) Settings\n"
                   << "  4) Show launch command (dry run)\n"
+                  << "  5) Install a version from Mojang (needs curl)\n"
                   << "  0) Quit\n";
         const std::string choice = read_line("> ");
         try {
@@ -429,6 +484,9 @@ int interactive_menu(const fs::path& config) {
                     minecpp::save_launcher_settings(config, settings);
                     std::cout << "Default version: " << settings.version << "\n";
                 }
+            } else if (choice == "5") {
+                const std::string wanted = read_line("Version to install (latest, snapshot, or an id like 1.21.4; Enter = latest): ");
+                install_into(dir, wanted.empty() ? "latest" : wanted, 8, false);
             } else if (choice == "3") {
                 settings_menu(settings, config);
             } else {
@@ -458,6 +516,7 @@ int main(int argc, char** argv) {
         const std::string command = argv[1];
         if (command == "launch") return command_launch(argc, argv);
         if (command == "versions") return command_versions(argc, argv);
+        if (command == "install") return command_install(argc, argv);
         if (command == "menu") return interactive_menu("minecpp-launcher.cfg");
         if (command == "import") return command_import(argc, argv);
         if (command == "list") return command_list(argc, argv);

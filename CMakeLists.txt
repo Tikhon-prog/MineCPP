@@ -35,11 +35,14 @@ target_include_directories(minecpp_assets PUBLIC src)
 target_link_libraries(minecpp_assets PUBLIC ZLIB::ZLIB)
 
 # Version JSON parsing and java command line building for the real game.
+find_package(Threads REQUIRED)
 add_library(minecpp_launch STATIC
     src/json.cpp
     src/launch.cpp
+    src/install.cpp
 )
 target_include_directories(minecpp_launch PUBLIC src)
+target_link_libraries(minecpp_launch PUBLIC Threads::Threads)
 
 add_executable(minecpp-launcher
     src/launcher_main.cpp
@@ -176,6 +179,10 @@ if(MINECPP_BUILD_TESTS)
     add_executable(minecpp_launch_tests tests/launch_tests.cpp)
     target_link_libraries(minecpp_launch_tests PRIVATE minecpp_launch)
     add_test(NAME minecpp_launch_tests COMMAND minecpp_launch_tests)
+
+    add_executable(minecpp_install_tests tests/install_tests.cpp)
+    target_link_libraries(minecpp_install_tests PRIVATE minecpp_launch)
+    add_test(NAME minecpp_install_tests COMMAND minecpp_install_tests)
 
     if(MINECPP_BUILD_VOXEL_PROTOTYPE)
         add_executable(minecpp_tests tests/world_tests.cpp)
