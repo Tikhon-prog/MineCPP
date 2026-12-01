@@ -30,7 +30,9 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <fstream>
 #include <sstream>
+#include <system_error>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -389,6 +391,71 @@ void Game::choose_spawn() {
     spawn_ = {static_cast<float>(best_x) + 0.5F, static_cast<float>(ground) + 1.02F, static_cast<float>(best_z) + 0.5F};
 }
 
+// Player state lives next to the world: "<world file>.player" (text, see player_save.hpp).
+void Game::save_player() const {
+    PlayerSave save;
+    save.position = player_.position;
+    save.yaw = player_.yaw;
+    save.pitch = player_.pitch;
+    save.health = vitals_.health;
+    save.food = hunger_.food;
+    save.saturation = hunger_.saturation;
+    save.clock_ticks = clock_.ticks();
+    save.selected = selected_slot_;
+    for (int i = 0; i < kInventorySlots; ++i) save.inventory[static_cast<std::size_t>(i)] = inventory_.at(i);
+    for (int i = 0; i < ArmorSet::kPieces; ++i) save.armor[static_cast<std::size_t>(i)] = armor_.at(i);
+    for (const auto& [key, state] : furnaces_.all()) {
+        SavedFurnace furnace;
+        furnace.x = key[0];
+        furnace.y = key[1];
+        furnace.z = key[2];
+        furnace.state = state;
+        save.furnaces.push_back(furnace);
+    }
+    const std::filesystem::path path = world_path_.string() + ".player";
+    const std::filesystem::path temporary = path.string() + ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out << serialize_player(save);
+        if (!out) return;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+}
+
+void Game::load_player() {
+    const std::filesystem::path path = world_path_.string() + ".player";
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return;
+    std::ostringstream text;
+    text << in.rdbuf();
+    PlayerSave save;
+    if (!parse_player(text.str(), save)) return;
+    player_.position = save.position;
+    player_.yaw = save.yaw;
+    player_.pitch = save.pitch;
+    player_.vertical_velocity = 0.0F;
+    player_.grounded = false;
+    last_position_ = player_.position;
+    fall_ = FallTracker{};
+    vitals_.reset();
+    vitals_.health = save.health;
+    hunger_ = Hunger{};
+    hunger_.food = save.food;
+    hunger_.saturation = save.saturation;
+    clock_.set_ticks(save.clock_ticks);
+    selected_slot_ = save.selected;
+    for (int i = 0; i < kInventorySlots; ++i) inventory_.set_slot(i, save.inventory[static_cast<std::size_t>(i)]);
+    armor_ = ArmorSet{};
+    for (const BlockSlot& piece : save.armor) {
+        if (!piece.empty()) (void)armor_.equip(piece);   // keeps the wear
+    }
+    furnaces_.clear();
+    for (const SavedFurnace& furnace : save.furnaces) furnaces_.at(furnace.x, furnace.y, furnace.z) = furnace.state;
+    std::cout << "Loaded the player from " << path.string() << '\n';
+}
+
 void Game::respawn() {
     player_.position = spawn_;
     player_.vertical_velocity = 0.0F;
@@ -462,6 +529,7 @@ int Game::run() {
     choose_spawn();
     respawn();
     apply_game_mode(mode_, false);
+    load_player();
 
     double previous_time = glfwGetTime();
     last_save_ = previous_time;
@@ -485,11 +553,13 @@ int Game::run() {
         }
         if (now - last_save_ >= 20.0) {
             world_.save(world_path_);
+            save_player();
             last_save_ = now;
         }
     }
 
     world_.save(world_path_);
+    save_player();
     std::cout << "Saved world to " << world_path_.string() << '\n';
     if (settings_dirty_ && !settings_path_.empty()) {
         if (save_settings(settings_path_, settings_)) {

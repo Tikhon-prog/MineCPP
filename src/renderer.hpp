@@ -14,6 +14,7 @@
 #include "mobs.hpp"
 #include "projectiles.hpp"
 #include "pause_menu.hpp"
+#include "player_save.hpp"
 #include "settings.hpp"
 #include "survival.hpp"
 #include "tiles.hpp"
@@ -113,6 +114,8 @@ private:
     void apply_pause_result(const PauseResult& result);
     void fill_creative_hotbar();
     void respawn();
+    void save_player() const;    // next to the world file
+    void load_player();
     void choose_spawn();
     void break_block(BlockPos position);
     void take_screenshot();

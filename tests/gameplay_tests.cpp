@@ -10,6 +10,7 @@
 #include "gamemode.hpp"
 #include "item_data.hpp"
 #include "png.hpp"
+#include "player_save.hpp"
 #include "png_write.hpp"
 #include "survival.hpp"
 #include "tool_use.hpp"
@@ -1042,6 +1043,89 @@ int main() {
         CHECK(night.r < 0.05F && night.g < 0.05F && night.b < 0.12F);
         const Color3 dusk = WorldClock(12500.0F).sky_color();
         CHECK(dusk.r > night.r && dusk.r < 1.0F);
+    }
+
+    // Player save: slots, whole file round trip, forgiving loading.
+    {
+        auto item = [](const char* key, int count, int damage = 0) {
+            const ItemInfo* info = find_item_by_key(key);
+            CHECK(info != nullptr);
+            return make_item_slot(info->id, count, damage);
+        };
+        BlockSlot slot;
+        CHECK(encode_slot(BlockSlot{}) == "-");
+        CHECK(decode_slot("-", slot) && slot.empty());
+        CHECK(encode_slot(make_block_slot(Block::Cobblestone, 12)) == "b:" + std::to_string(static_cast<int>(Block::Cobblestone)) + ":12");
+        const BlockSlot pick = item("iron_pickaxe", 1, 37);
+        CHECK(decode_slot(encode_slot(pick), slot) && slot.item == pick.item && slot.damage == 37 && slot.count == 1 && !slot.charged);
+        BlockSlot loaded = item("crossbow", 1);
+        loaded.charged = true;
+        CHECK(decode_slot(encode_slot(loaded), slot) && slot.charged);
+        CHECK(!decode_slot("i:no_such_item:1:0:0", slot));
+        CHECK(!decode_slot("b:9999:1", slot) && !decode_slot("b:0:1", slot) && !decode_slot("b:3:0", slot));
+        CHECK(!decode_slot("garbage", slot) && !decode_slot("", slot) && !decode_slot("i:stick:x:0:0", slot));
+        CHECK(decode_slot("i:stick:9999:0:0", slot) && slot.count == 64);   // clamped to the stack limit
+
+        PlayerSave save;
+        save.position = {12.5F, 70.02F, -33.25F};
+        save.yaw = 135.5F;
+        save.pitch = -20.0F;
+        save.health = 14.0F;
+        save.food = 17.0F;
+        save.saturation = 3.5F;
+        save.clock_ticks = 15000.0F;
+        save.selected = 4;
+        save.inventory[0] = item("iron_sword", 1, 5);
+        save.inventory[3] = make_block_slot(Block::Planks, 33);
+        save.inventory[35] = item("arrow", 64);
+        save.armor[1] = item("iron_chestplate", 1, 9);
+        SavedFurnace furnace;
+        furnace.x = -4;
+        furnace.y = 65;
+        furnace.z = 8;
+        furnace.state.input = item("raw_iron", 3);
+        furnace.state.fuel = item("coal", 2);
+        furnace.state.output = item("iron_ingot", 1);
+        furnace.state.burn_left = 55.5F;
+        furnace.state.burn_total = 80.0F;
+        furnace.state.progress = 4.25F;
+        save.furnaces.push_back(furnace);
+
+        const std::string text = serialize_player(save);
+        PlayerSave back;
+        CHECK(parse_player(text, back));
+        CHECK(back.position.x == 12.5F && back.position.y == 70.02F && back.position.z == -33.25F);
+        CHECK(back.yaw == 135.5F && back.pitch == -20.0F && back.health == 14.0F && back.food == 17.0F && back.saturation == 3.5F);
+        CHECK(back.clock_ticks == 15000.0F && back.selected == 4);
+        CHECK(back.inventory[0].item == save.inventory[0].item && back.inventory[0].damage == 5);
+        CHECK(back.inventory[3].block == Block::Planks && back.inventory[3].count == 33);
+        CHECK(back.inventory[35].count == 64 && back.inventory[1].empty());
+        CHECK(back.armor[1].damage == 9 && back.armor[0].empty());
+        CHECK(back.furnaces.size() == 1 && back.furnaces[0].x == -4 && back.furnaces[0].y == 65 && back.furnaces[0].z == 8);
+        CHECK(back.furnaces[0].state.input.count == 3 && back.furnaces[0].state.fuel.count == 2 && back.furnaces[0].state.output.count == 1);
+        CHECK(back.furnaces[0].state.burn_left == 55.5F && back.furnaces[0].state.burn_total == 80.0F && back.furnaces[0].state.progress == 4.25F);
+        CHECK(serialize_player(back) == text);   // stable
+
+        // Forgiving: bad lines are skipped, values are clamped, the header is required.
+        PlayerSave rough;
+        CHECK(!parse_player("", rough));
+        CHECK(!parse_player("something else\npos 1 2 3\n", rough));
+        const std::string messy =
+            "minecpp-player 1\r\n"
+            "pos 1 2 three\n"
+            "pos 5 6 7\n"
+            "vitals -5 99 -1\n"
+            "selected 40\n"
+            "slot 99 b:3:1\n"
+            "slot 2 i:ghost:1:0:0\n"
+            "slot 1 b:3:5\n"
+            "look 10 123\n"
+            "unknown line here\n";
+        CHECK(parse_player(messy, rough));
+        CHECK(rough.position.x == 5.0F && rough.position.y == 6.0F && rough.position.z == 7.0F);
+        CHECK(rough.health == 1.0F && rough.food == 20.0F && rough.saturation == 0.0F);   // never saved dead
+        CHECK(rough.selected == 8 && rough.pitch == 90.0F && rough.yaw == 10.0F);
+        CHECK(rough.inventory[1].count == 5 && rough.inventory[2].empty());
     }
 
     std::cout << "gameplay tests passed\n";

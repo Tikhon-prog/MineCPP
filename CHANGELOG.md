@@ -10,6 +10,8 @@
 - Tools on blocks (`tool_use.hpp`): axe strips logs, hoe tills grass / dirt / path (air above), shovel flattens grass into a path; each costs 1 durability. Buckets pick up a water block and put it down again (water does not flow yet).
 - Projectiles (`projectiles.hpp`): bow (hold right click, power curve of the game, arrows from the inventory), crossbow, trident, snowball, egg, ender pearl (teleport with fall damage). Arrows and tridents stick in blocks and can be picked up again; gravity and drag like the game. Shield (hold right click) blocks bites from the front, totem of undying saves from a deadly hit.
 - Elytra (`elytra.hpp`): jump, then jump again in the air to glide; pitch trades speed for height with the tick formulas of the game, crash damage on a hard landing, the elytra wears out. Mace smash attack when falling, sword sweep on nearby mobs, armor wears when it absorbs damage, compass HUD.
+- Day and night (`daytime.hpp`): 20-minute day, sky colour and a dark tint at night, zombies only spawn at night, clock item shows the time (F3 too).
+- Player save (`player_save.hpp`): position, health, food, inventory, worn armor, the clock and furnaces are saved next to the world (`<world>.player`, text) every 20 s and on exit, and loaded at start.
 - New tests in `minecpp_gameplay_tests`: furnace (fuel, recipes, timing, blocked output, registry), tool and bucket rules, block drops, recipes with the new blocks, projectiles, elytra.
 - Not compiled by the author; the first build is the first real test (paste the errors and they are fixed first).
 

@@ -179,6 +179,7 @@ public:
     }
 
     [[nodiscard]] std::size_t size() const { return states_.size(); }
+    [[nodiscard]] const std::map<Key, FurnaceState>& all() const { return states_; }
     void clear() { states_.clear(); }
 
 private:
