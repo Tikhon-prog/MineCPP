@@ -1381,6 +1381,7 @@ void Game::update(float delta_time) {
     update_vitals(delta_time);
     update_item_entities(delta_time);
     furnaces_.update(delta_time);
+    clock_.advance(delta_time);
     update_mobs(delta_time);
     update_projectiles(delta_time);
     update_target();
@@ -1766,7 +1767,7 @@ void Game::update_mobs(float delta_time) {
     mob_spawn_timer_ -= delta_time;
     if (mob_spawn_timer_ <= 0.0F) {
         mob_spawn_timer_ = 3.0F;
-        try_spawn_mob(hostile);
+        try_spawn_mob(hostile && clock_.is_night());   // zombies come out in the dark
     }
     mobs_.despawn_far(player_.position, 56.0F);
     mob_target_ = screen_ == Screen::None ? find_mob_target() : MobHit{};
@@ -2006,6 +2007,8 @@ void Game::render() {
     glfwGetFramebufferSize(window_, &width, &height);
     if (height <= 0 || width <= 0) return;
     glViewport(0, 0, width, height);
+    const Color3 sky = clock_.sky_color();
+    glClearColor(sky.r, sky.g, sky.b, 1.0F);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const double aspect = static_cast<double>(width) / static_cast<double>(height);
 
@@ -2033,6 +2036,7 @@ void Game::render() {
     gui_.begin(width, height);
     const float view_width = gui_.width();
     const float view_height = gui_.height();
+    if (clock_.night_tint() > 0.01F) gui_.rect(0.0F, 0.0F, view_width, view_height, 0.02F, 0.03F, 0.12F, clock_.night_tint());
     if (!hud_hidden_) {
         if (camera_ == Camera::FirstPerson && head_in_water()) gui_.rect(0.0F, 0.0F, view_width, view_height, 0.05F, 0.20F, 0.55F, 0.45F);
         if (damage_flash_ > 0.0F) gui_.rect(0.0F, 0.0F, view_width, view_height, 0.80F, 0.0F, 0.0F, std::min(0.45F, damage_flash_));
@@ -2108,6 +2112,9 @@ void Game::draw_hud() {
             const std::string text = distance < 2.0F ? std::string("Spawn: here")
                                                      : "Spawn: " + std::to_string(static_cast<int>(distance)) + " m " + kPoints[point];
             gui_.text_centered(cx, hotbar.bar.y - (rules.uses_health ? 44.0F : 32.0F), text, 0.8F, 0.9F, 1.0F);
+        }
+        if (const ItemInfo* clock_info = held.info(); !held.empty() && clock_info != nullptr && clock_info->key == "clock") {
+            gui_.text_centered(cx, hotbar.bar.y - (rules.uses_health ? 44.0F : 32.0F), "Time: " + clock_.text(), 1.0F, 0.9F, 0.5F);
         }
         if (now < item_name_until_ && !held.empty()) {
             const float name_y = hotbar.bar.y - (rules.uses_health ? 32.0F : 20.0F);
@@ -2192,6 +2199,8 @@ void Game::draw_debug_text() {
     lines.push_back("Facing: " + facing_name(player_.yaw) + " (" + format_fixed(player_.yaw, 1) + " / " + format_fixed(player_.pitch, 1) + ")");
     lines.push_back("Chunks: " + std::to_string(world_.loaded_chunk_count()) + " loaded, " + std::to_string(world_.pending_job_count()) + " jobs");
     lines.push_back("Seed: " + std::to_string(world_.seed()) + ", render distance " + std::to_string(world_.render_distance()));
+    lines.push_back("Time: " + clock_.text() + " (tick " + std::to_string(static_cast<int>(clock_.ticks())) + ", daylight " +
+                    format_fixed(clock_.daylight(), 2) + ")");
     lines.push_back("Game mode: " + std::string(game_mode_title(mode_)) + (flying_ ? ", flying" : "") +
                     (sprinting_ ? ", sprinting" : "") + (sneaking_ ? ", sneaking" : "") + (body_in_water() ? ", in water" : ""));
     if (rules_for(mode_).uses_health) {

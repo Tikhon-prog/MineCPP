@@ -5,6 +5,7 @@
 #include "gui.hpp"
 #include "item_data.hpp"
 #include "crafting.hpp"
+#include "daytime.hpp"
 #include "elytra.hpp"
 #include "furnace.hpp"
 #include "item_entity.hpp"
@@ -180,6 +181,7 @@ private:
     Station station_ = Station::None;
     BlockPos station_pos_{};
     Furnaces furnaces_;
+    WorldClock clock_;
     CraftingBook crafting_ = CraftingBook::vanilla();
     ItemEntities item_entities_;
     Mobs mobs_;

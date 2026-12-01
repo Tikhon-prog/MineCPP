@@ -1,5 +1,6 @@
 #include "block_inventory.hpp"
 #include "crafting.hpp"
+#include "daytime.hpp"
 #include "elytra.hpp"
 #include "item_entity.hpp"
 #include "mobs.hpp"
@@ -988,6 +989,59 @@ int main() {
         CHECK(bucket_action(*water_bucket, Block::Stone, Block::Water) == BucketAction::None);   // already wet
         CHECK(bucket_action(*water_bucket, Block::Water, Block::Water) == BucketAction::None);
         CHECK(bucket_action(*stick, Block::Water, Block::Air) == BucketAction::None);
+    }
+
+    // Day and night.
+    {
+        auto near = [](float a, float b, float eps = 1e-3F) { return std::fabs(a - b) < eps; };
+        WorldClock noon(6000.0F);
+        CHECK(near(noon.daylight(), 1.0F) && !noon.is_night() && near(noon.night_tint(), 0.0F));
+        WorldClock midnight(18000.0F);
+        CHECK(near(midnight.daylight(), 0.0F) && midnight.is_night() && near(midnight.night_tint(), 0.5F));
+        CHECK(WorldClock().text() == "07:00");   // a new world starts at tick 1000
+        CHECK(WorldClock(0.0F).text() == "06:00");
+        CHECK(WorldClock(6000.0F).text() == "12:00");
+        CHECK(WorldClock(12000.0F).text() == "18:00");
+        CHECK(WorldClock(18000.0F).text() == "00:00");
+        CHECK(WorldClock(1500.0F).text() == "07:30");
+
+        // Wraps around the day, also backwards.
+        WorldClock c(23990.0F);
+        c.advance(1.0F);   // 20 ticks
+        CHECK(near(c.ticks(), 10.0F));
+        c.set_ticks(-100.0F);
+        CHECK(near(c.ticks(), 23900.0F));
+        c.set_ticks(48000.0F + 5.0F);
+        CHECK(near(c.ticks(), 5.0F));
+        WorldClock full(0.0F);
+        full.advance(kDaySeconds);
+        CHECK(near(full.ticks(), 0.0F, 0.5F) || near(full.ticks(), kTicksPerDay, 0.5F));
+
+        // Daylight rises across the morning, falls across the evening and stays in 0..1.
+        float previous = -1.0F;
+        bool rose = false;
+        bool fell = false;
+        for (int tick = 0; tick < 24000; tick += 100) {
+            const WorldClock w(static_cast<float>(tick));
+            const float d = w.daylight();
+            CHECK(d >= 0.0F && d <= 1.0F);
+            if (previous >= 0.0F) {
+                if (d > previous + 1e-4F) rose = true;
+                if (d < previous - 1e-4F) fell = true;
+            }
+            previous = d;
+        }
+        CHECK(rose && fell);
+        CHECK(WorldClock(6000.0F).daylight() > WorldClock(13000.0F).daylight());
+        CHECK(WorldClock(13000.0F).daylight() > WorldClock(17000.0F).daylight());
+
+        // Sky: bright blue at noon, dark at midnight, in between at dusk.
+        const Color3 day = noon.sky_color();
+        const Color3 night = midnight.sky_color();
+        CHECK(near(day.b, 0.94F, 0.01F) && day.b > day.r);
+        CHECK(night.r < 0.05F && night.g < 0.05F && night.b < 0.12F);
+        const Color3 dusk = WorldClock(12500.0F).sky_color();
+        CHECK(dusk.r > night.r && dusk.r < 1.0F);
     }
 
     std::cout << "gameplay tests passed\n";
