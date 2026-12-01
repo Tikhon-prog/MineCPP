@@ -1,6 +1,6 @@
 # MineCPP
 
-**MineCPP 0.8.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
+**MineCPP 0.9.0 — an offline-first C++20 Minecraft preparation tool, native voxel prototype and engine foundations.**
 
 MineCPP is an independent C++ project. Its first launcher milestone imports an existing Minecraft Java client JAR from disk, safely extracts its ZIP entries, preserves nearby version metadata, and writes a local integrity manifest. It never downloads Minecraft or contacts an account service.
 
@@ -24,9 +24,16 @@ Water fills hollows up to sea level, is not solid, blends over the world and let
 ## Drops, crafting, mobs and combat (0.7.0 - 0.8.0)
 
 - Broken blocks and thrown items (Q, Ctrl+Q) lie in the world as small spinning cubes; walk over them to pick them up (survival and adventure). Equal stacks merge, they despawn after 5 minutes.
-- Crafting: the survival inventory (E) has a 3x3 grid and a result slot (no crafting table needed yet). Recipes: log -> planks, planks -> sticks, wooden and stone pickaxe / axe / shovel / hoe / sword.
+- Crafting: the survival inventory (E) has a 2x2 grid and a result slot; right click a crafting table for 3x3. Recipes: log -> planks, planks -> sticks, crafting table, furnace, tools of every tier, armor, shield, bucket, shears, bow, arrow, compass, clock.
 - Mobs: pigs (passive, drop raw porkchop) appear on grass in every mode, zombies (20 health, bite for 3 once a second, drop rotten flesh) appear in survival and adventure. They wander, zombies walk at you and jump one-block steps; there is no pathfinding and no day / night yet.
 - Combat: left click a mob within 3 blocks. Damage is the held item's attack damage, weaker while the attack recharges (a sword needs 0.6 s), x1.5 when falling (critical hit). Mobs get knocked back; worn armor reduces bites; the name and health of the mob under the crosshair show below it.
+
+## Blocks, furnace and item abilities (0.9.0)
+
+- New blocks: planks, cobblestone, crafting table, furnace, coal and iron ore (generated underground), gravel, farmland, dirt path, stripped log. Stone drops cobblestone, ores drop coal / raw iron (iron needs a stone pickaxe).
+- Right click a crafting table (3x3 grid) or a furnace (input, fuel, output; 10 s per item, coal burns 80 s). Sneak while right clicking to place a block against them instead. Breaking a furnace drops its contents.
+- Axe strips logs, hoe tills grass and dirt, shovel makes paths, a bucket picks up and pours water (it does not flow yet).
+- Bow, crossbow, trident, snowball, egg and ender pearl fly and hit mobs; arrows can be picked up again. Shield and totem work; elytra glides (jump twice), mace smashes when falling, swords sweep, armor wears out, a compass shows the spawn direction.
 
 ## Items, tools, food and armor (0.6.0)
 

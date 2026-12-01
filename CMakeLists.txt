@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MineCPP VERSION 0.8.0 LANGUAGES CXX)
+project(MineCPP VERSION 0.9.0 LANGUAGES CXX)
 
 option(MINECPP_BUILD_TESTS "Build the native world and importer tests" ON)
 option(MINECPP_BUILD_VOXEL_PROTOTYPE "Build the experimental OpenGL voxel sandbox" ON)

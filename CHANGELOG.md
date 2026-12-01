@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0 — Blocks, furnace, projectiles and item abilities
+
+- New blocks (appended to the block ids, old saves still load): oak planks, cobblestone, crafting table, furnace, coal ore, iron ore, gravel, farmland, dirt path, stripped log. Colours, names, hardness and atlas tiles (jar textures when present, flat colours otherwise).
+- Worldgen: coal ore (1.4 %, up to y 60), iron ore (0.7 %, up to y 42) and gravel pockets (1 %, y 8-55) replace stone underground.
+- Block drops (`block_drop`): grass / farmland / path give dirt, stone gives cobblestone, coal ore gives coal, iron ore gives raw iron (stone pickaxe or better), gravel sometimes flint, leaves sometimes a stick (themselves with shears); bedrock gives nothing.
+- Crafting: the plain inventory crafts on a 2x2 grid; right click a crafting table (survival / adventure, not sneaking) for the 3x3 grid. New recipes: planks, crafting table, furnace, tools of wood / stone / gold / iron / diamond, golden / iron / diamond armor, shield, bucket, shears, flint and steel, bow, arrow, compass, clock.
+- Furnace (`furnace.hpp`): right click it for input / fuel / output with flame and progress bar. Fuel: coal and charcoal 80 s, logs and planks 15 s, wooden tools 10 s, sticks 5 s. 10 s per item; raw iron, iron ore, cobblestone, logs (charcoal) and raw meat / fish / potato smelt. One long step equals many short ones. Contents drop when the furnace is broken; the state is not saved to disk yet.
+- Tools on blocks (`tool_use.hpp`): axe strips logs, hoe tills grass / dirt / path (air above), shovel flattens grass into a path; each costs 1 durability. Buckets pick up a water block and put it down again (water does not flow yet).
+- Projectiles (`projectiles.hpp`): bow (hold right click, power curve of the game, arrows from the inventory), crossbow, trident, snowball, egg, ender pearl (teleport with fall damage). Arrows and tridents stick in blocks and can be picked up again; gravity and drag like the game. Shield (hold right click) blocks bites from the front, totem of undying saves from a deadly hit.
+- Elytra (`elytra.hpp`): jump, then jump again in the air to glide; pitch trades speed for height with the tick formulas of the game, crash damage on a hard landing, the elytra wears out. Mace smash attack when falling, sword sweep on nearby mobs, armor wears when it absorbs damage, compass HUD.
+- New tests in `minecpp_gameplay_tests`: furnace (fuel, recipes, timing, blocked output, registry), tool and bucket rules, block drops, recipes with the new blocks, projectiles, elytra.
+- Not compiled by the author; the first build is the first real test (paste the errors and they are fixed first).
+
 ## 0.8.0 — Mobs and combat
 
 - `mobs.hpp`: pigs and zombies as pure logic (no OpenGL) with tests. Gravity 32 blocks/s^2, one-block jumps, floating in water, knockback, half a second of damage immunity (a stronger hit inside it applies the difference), ray test against mob boxes, cap of 40 mobs, despawn beyond 56 blocks.

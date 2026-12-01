@@ -49,7 +49,7 @@ constexpr float kEyeHeight = 1.62F;
 constexpr float kSneakEyeHeight = 1.27F;
 constexpr float kReach = 5.0F;
 constexpr float kPi = 3.14159265358979323846F;
-constexpr const char* kVersion = "0.8.0";
+constexpr const char* kVersion = "0.9.0";
 constexpr float kAttackReach = 3.0F;
 
 // Blocks offered first by the creative inventory (items follow).
