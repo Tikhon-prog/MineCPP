@@ -1,4 +1,5 @@
 #include "block_inventory.hpp"
+#include "commands.hpp"
 #include "crafting.hpp"
 #include "daytime.hpp"
 #include "elytra.hpp"
@@ -1126,6 +1127,64 @@ int main() {
         CHECK(rough.health == 1.0F && rough.food == 20.0F && rough.saturation == 0.0F);   // never saved dead
         CHECK(rough.selected == 8 && rough.pitch == 90.0F && rough.yaw == 10.0F);
         CHECK(rough.inventory[1].count == 5 && rough.inventory[2].empty());
+    }
+
+    // Chat commands.
+    {
+        auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4F; };
+        Command c = parse_command("hello world");
+        CHECK(c.kind == CommandKind::Say && c.text == "hello world");
+        CHECK(parse_command("").kind == CommandKind::Say && parse_command("   ").text.empty());
+        CHECK(parse_command("/help").kind == CommandKind::Help && !command_help_lines().empty());
+        CHECK(parse_command("/nope").kind == CommandKind::Error && parse_command("/nope").text.find("/help") != std::string::npos);
+
+        c = parse_command("/gamemode creative");
+        CHECK(c.kind == CommandKind::GameMode && c.mode == GameMode::Creative);
+        CHECK(parse_command("/gm 3").mode == GameMode::Spectator && parse_command("/GAMEMODE S").kind == CommandKind::GameMode);
+        CHECK(parse_command("/gamemode").kind == CommandKind::Error && parse_command("/gamemode fly").kind == CommandKind::Error);
+        CHECK(parse_command("/gamemode c extra").kind == CommandKind::Error);
+
+        c = parse_command("/time set day");
+        CHECK(c.kind == CommandKind::TimeSet && near(c.ticks, 1000.0F));
+        CHECK(near(parse_command("/time set noon").ticks, 6000.0F) && near(parse_command("/time set night").ticks, 13000.0F));
+        CHECK(near(parse_command("/time set midnight").ticks, 18000.0F) && near(parse_command("/time set 500").ticks, 500.0F));
+        c = parse_command("/time add 1000");
+        CHECK(c.kind == CommandKind::TimeAdd && near(c.ticks, 1000.0F));
+        CHECK(parse_command("/time add -50").kind == CommandKind::TimeAdd && near(parse_command("/time add -50").ticks, -50.0F));
+        CHECK(parse_command("/time query").kind == CommandKind::TimeQuery);
+        CHECK(parse_command("/time set later").kind == CommandKind::Error && parse_command("/time add day").kind == CommandKind::Error);
+        CHECK(parse_command("/time").kind == CommandKind::Error && parse_command("/time set nan").kind == CommandKind::Error);
+
+        c = parse_command("/give iron_sword");
+        CHECK(c.kind == CommandKind::Give && c.stack.item == find_item_by_key("iron_sword")->id && c.stack.count == 1);
+        c = parse_command("/give minecraft:cobblestone 32");
+        CHECK(c.kind == CommandKind::Give && c.stack.block == Block::Cobblestone && c.stack.count == 32);
+        CHECK(parse_command("/give cobblestone 500").stack.count == 64);   // clamped to a stack
+        CHECK(parse_command("/give iron_sword 5").stack.count == 1);       // tools do not stack
+        CHECK(parse_command("/give oak_planks 2").stack.block == Block::Planks && parse_command("/give crafting_table").stack.block == Block::CraftingTable);
+        CHECK(parse_command("/give log").stack.block == Block::Wood && parse_command("/give grass_block").stack.block == Block::Grass);
+        CHECK(parse_command("/give").kind == CommandKind::Error && parse_command("/give nothing_like_this").kind == CommandKind::Error);
+        CHECK(parse_command("/give stone 0").kind == CommandKind::Error && parse_command("/give stone x").kind == CommandKind::Error);
+        CHECK(parse_command("/give air").kind == CommandKind::Error);
+
+        c = parse_command("/tp 10 64.5 -3");
+        CHECK(c.kind == CommandKind::Teleport && near(c.coords[0], 10.0F) && near(c.coords[1], 64.5F) && near(c.coords[2], -3.0F));
+        CHECK(!c.relative[0] && !c.relative[1] && !c.relative[2]);
+        c = parse_command("/tp ~ ~5 ~-2");
+        CHECK(c.kind == CommandKind::Teleport && c.relative[0] && c.relative[1] && c.relative[2]);
+        CHECK(near(c.coords[0], 0.0F) && near(c.coords[1], 5.0F) && near(c.coords[2], -2.0F));
+        CHECK(parse_command("/tp 1 2").kind == CommandKind::Error && parse_command("/tp a b c").kind == CommandKind::Error);
+        CHECK(parse_command("/tp 1e30 0 0").kind == CommandKind::Error);
+
+        CHECK(parse_command("/kill").kind == CommandKind::Kill && parse_command("/clear").kind == CommandKind::Clear);
+        CHECK(parse_command("/seed").kind == CommandKind::Seed);
+        c = parse_command("/summon Zombie");
+        CHECK(c.kind == CommandKind::Summon && c.target == "zombie" && parse_command("/summon pig").target == "pig");
+        CHECK(parse_command("/summon creeper").kind == CommandKind::Error && parse_command("/summon").kind == CommandKind::Error);
+
+        BlockSlot slot;
+        CHECK(resolve_stack("Dirt Path", 3, slot) && slot.block == Block::DirtPath && slot.count == 3);
+        CHECK(!resolve_stack("", 1, slot) && !resolve_stack("water_that_is_not", 1, slot));
     }
 
     std::cout << "gameplay tests passed\n";

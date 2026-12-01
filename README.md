@@ -30,6 +30,7 @@ Water fills hollows up to sea level, is not solid, blends over the world and let
 
 ## Blocks, furnace and item abilities (0.9.0)
 
+- Chat: T or / opens it. Commands: /help, /gamemode, /time set day|noon|night|midnight|N, /give ITEM [N], /clear, /kill, /tp X Y Z (~ = relative), /summon pig|zombie, /seed.
 - New blocks: planks, cobblestone, crafting table, furnace, coal and iron ore (generated underground), gravel, farmland, dirt path, stripped log. Stone drops cobblestone, ores drop coal / raw iron (iron needs a stone pickaxe).
 - Right click a crafting table (3x3 grid) or a furnace (input, fuel, output; 10 s per item, coal burns 80 s). Sneak while right clicking to place a block against them instead. Breaking a furnace drops its contents.
 - Axe strips logs, hoe tills grass and dirt, shovel makes paths, a bucket picks up and pours water (it does not flow yet).

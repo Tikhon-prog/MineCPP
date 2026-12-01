@@ -5,6 +5,7 @@
 #include "gui.hpp"
 #include "item_data.hpp"
 #include "crafting.hpp"
+#include "commands.hpp"
 #include "daytime.hpp"
 #include "elytra.hpp"
 #include "furnace.hpp"
@@ -51,7 +52,7 @@ private:
         bool grounded = false;
     };
 
-    enum class Screen { None, Pause, Controls, Inventory };
+    enum class Screen { None, Pause, Controls, Inventory, Chat };
     // What the inventory screen is attached to: nothing (2x2 grid), a crafting table (3x3) or a furnace.
     enum class Station { None, Crafting, Furnace };
     enum class Camera { FirstPerson, ThirdBack, ThirdFront };
@@ -62,6 +63,8 @@ private:
 
     static void mouse_callback(GLFWwindow* window, double x, double y);
     static void scroll_callback(GLFWwindow* window, double x, double y);
+    static void char_callback(GLFWwindow* window, unsigned int codepoint);
+    static void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods);
     void on_mouse_move(double x, double y);
 
     // Frame steps.
@@ -114,6 +117,13 @@ private:
     void apply_pause_result(const PauseResult& result);
     void fill_creative_hotbar();
     void respawn();
+    // Chat and commands (T or / opens it, Enter sends, Esc closes).
+    void open_chat(const std::string& initial);
+    void update_chat();
+    void draw_chat();
+    void chat_add(const std::string& text);
+    void execute_chat_line(const std::string& line);
+    void execute_command(const Command& command);
     void save_player() const;    // next to the world file
     void load_player();
     void choose_spawn();
@@ -264,6 +274,16 @@ private:
     int windowed_width_ = 1280;
     int windowed_height_ = 720;
     std::map<int, bool> hotkey_state_;
+    struct ChatLine {
+        std::string text;
+        double time = 0.0;
+    };
+    std::string chat_input_;
+    std::vector<ChatLine> chat_log_;
+    std::vector<std::string> chat_history_;
+    int chat_history_pos_ = -1;
+    std::string pending_chars_;     // typed characters, filled by the GLFW callbacks
+    std::vector<int> pending_keys_; // Enter, Backspace, Up, Down
     std::string notice_;
     double notice_until_ = 0.0;
     double item_name_until_ = 0.0;

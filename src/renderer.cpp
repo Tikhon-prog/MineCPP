@@ -500,6 +500,8 @@ int Game::run() {
     glfwSetWindowUserPointer(window_, this);
     glfwSetCursorPosCallback(window_, &Game::mouse_callback);
     glfwSetScrollCallback(window_, &Game::scroll_callback);
+    glfwSetCharCallback(window_, &Game::char_callback);
+    glfwSetKeyCallback(window_, &Game::key_callback);
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     glfwGetCursorPos(window_, &last_mouse_x_, &last_mouse_y_);
 
@@ -579,6 +581,20 @@ void Game::mouse_callback(GLFWwindow* window, double x, double y) {
 void Game::scroll_callback(GLFWwindow* window, double /*x*/, double y) {
     auto* game = static_cast<Game*>(glfwGetWindowUserPointer(window));
     if (game) game->scroll_accum_ += y;
+}
+
+void Game::char_callback(GLFWwindow* window, unsigned int codepoint) {
+    auto* game = static_cast<Game*>(glfwGetWindowUserPointer(window));
+    if (game == nullptr || game->screen_ != Screen::Chat) return;
+    if (codepoint >= 32 && codepoint <= 126) game->pending_chars_.push_back(static_cast<char>(codepoint));
+}
+
+void Game::key_callback(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/) {
+    auto* game = static_cast<Game*>(glfwGetWindowUserPointer(window));
+    if (game == nullptr || game->screen_ != Screen::Chat || action == GLFW_RELEASE) return;
+    if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_BACKSPACE || key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) {
+        game->pending_keys_.push_back(key);
+    }
 }
 
 void Game::on_mouse_move(double x, double y) {
@@ -1114,12 +1130,17 @@ void Game::handle_gameplay_keys(bool escape, bool open_inventory, bool drop_item
             case Screen::Pause: set_screen(Screen::None); break;
             case Screen::Controls: set_screen(Screen::Pause); break;
             case Screen::Inventory: set_screen(Screen::None); break;
+            case Screen::Chat: set_screen(Screen::None); break;
         }
     }
     if (open_inventory && mode_ != GameMode::Spectator) {
         if (screen_ == Screen::None) set_screen(Screen::Inventory);
         else if (screen_ == Screen::Inventory) set_screen(Screen::None);
     }
+
+    const bool chat_key = key_pressed_once(GLFW_KEY_T);
+    const bool slash_key = key_pressed_once(GLFW_KEY_SLASH);
+    if (screen_ == Screen::None && (chat_key || slash_key)) open_chat(slash_key ? "/" : "");
 
     if (f1) hud_hidden_ = !hud_hidden_;
     if (f2) screenshot_requested_ = true;
@@ -1430,11 +1451,165 @@ void Game::update_pause_menu() {
     apply_pause_result(pause_activate(static_cast<PauseItem>(pause_index_), direction, settings_, mode_));
 }
 
+void Game::open_chat(const std::string& initial) {
+    chat_input_ = initial;
+    chat_history_pos_ = -1;
+    pending_chars_.clear();
+    pending_keys_.clear();
+    set_screen(Screen::Chat);
+}
+
+void Game::chat_add(const std::string& text) {
+    chat_log_.push_back({text, glfwGetTime()});
+    if (chat_log_.size() > 100) chat_log_.erase(chat_log_.begin());
+}
+
+void Game::update_chat() {
+    // No click-through when the chat closes.
+    previous_left_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    previous_right_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    previous_middle_ = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+
+    for (const char c : pending_chars_) {
+        if (chat_input_.size() < 100) chat_input_.push_back(c);
+    }
+    pending_chars_.clear();
+    const std::vector<int> keys = std::move(pending_keys_);
+    pending_keys_.clear();
+    for (const int key : keys) {
+        if (screen_ != Screen::Chat) break;
+        const int history = static_cast<int>(chat_history_.size());
+        if (key == GLFW_KEY_BACKSPACE) {
+            if (!chat_input_.empty()) chat_input_.pop_back();
+        } else if (key == GLFW_KEY_UP) {
+            if (history > 0) {
+                chat_history_pos_ = chat_history_pos_ < 0 ? history - 1 : std::max(0, chat_history_pos_ - 1);
+                chat_input_ = chat_history_[static_cast<std::size_t>(chat_history_pos_)];
+            }
+        } else if (key == GLFW_KEY_DOWN) {
+            if (chat_history_pos_ >= 0) {
+                ++chat_history_pos_;
+                if (chat_history_pos_ >= history) {
+                    chat_history_pos_ = -1;
+                    chat_input_.clear();
+                } else {
+                    chat_input_ = chat_history_[static_cast<std::size_t>(chat_history_pos_)];
+                }
+            }
+        } else {   // Enter
+            const std::string line = chat_input_;
+            chat_input_.clear();
+            set_screen(Screen::None);
+            if (!line.empty()) {
+                chat_history_.push_back(line);
+                if (chat_history_.size() > 50) chat_history_.erase(chat_history_.begin());
+                execute_chat_line(line);
+            }
+        }
+    }
+}
+
+void Game::execute_chat_line(const std::string& line) { execute_command(parse_command(line)); }
+
+void Game::execute_command(const Command& command) {
+    auto slot_title = [](const BlockSlot& slot) {
+        const ItemInfo* info = slot.is_item() ? slot.info() : nullptr;
+        return info != nullptr ? std::string(info->name) : std::string(block_name(slot.block));
+    };
+    switch (command.kind) {
+        case CommandKind::Say:
+            if (!command.text.empty()) chat_add("<Player> " + command.text);
+            break;
+        case CommandKind::Error: chat_add(command.text); break;
+        case CommandKind::Help:
+            for (const std::string& help : command_help_lines()) chat_add(help);
+            break;
+        case CommandKind::GameMode:
+            apply_game_mode(command.mode, false);
+            chat_add("Game mode set to " + std::string(game_mode_title(mode_)));
+            break;
+        case CommandKind::TimeSet:
+            clock_.set_ticks(command.ticks);
+            chat_add("Time set to " + clock_.text());
+            break;
+        case CommandKind::TimeAdd:
+            clock_.set_ticks(clock_.ticks() + command.ticks);
+            chat_add("Time is now " + clock_.text());
+            break;
+        case CommandKind::TimeQuery:
+            chat_add("It is " + clock_.text() + " (tick " + std::to_string(static_cast<int>(clock_.ticks())) + ")");
+            break;
+        case CommandKind::Give: {
+            BlockSlot stack = command.stack;
+            const int left = inventory_.add_slot(stack);
+            if (left > 0) {
+                stack.count = left;
+                item_entities_.spawn_thrown(stack, eye_position(), look_direction());
+            }
+            chat_add("Gave " + std::to_string(command.stack.count) + " x " + slot_title(command.stack));
+            break;
+        }
+        case CommandKind::Clear:
+            for (int i = 0; i < kInventorySlots; ++i) inventory_.set_slot(i, BlockSlot{});
+            chat_add("Cleared the inventory");
+            break;
+        case CommandKind::Teleport: {
+            Vec3 target = player_.position;
+            target.x = command.relative[0] ? player_.position.x + command.coords[0] : command.coords[0];
+            target.y = command.relative[1] ? player_.position.y + command.coords[1] : command.coords[1];
+            target.z = command.relative[2] ? player_.position.z + command.coords[2] : command.coords[2];
+            player_.position = target;
+            player_.vertical_velocity = 0.0F;
+            last_position_ = target;
+            fall_ = FallTracker{};
+            chat_add("Teleported to " + format_fixed(target.x, 1) + " " + format_fixed(target.y, 1) + " " + format_fixed(target.z, 1));
+            break;
+        }
+        case CommandKind::Kill:
+            if (rules_for(mode_).uses_health) vitals_.health = 0.0F;
+            else respawn();
+            chat_add("Ouch. That looked like it hurt.");
+            break;
+        case CommandKind::Seed: chat_add("Seed: " + std::to_string(world_.seed())); break;
+        case CommandKind::Summon: {
+            const Vec3 look = look_direction();
+            const MobKind kind = command.target == "zombie" ? MobKind::Zombie : MobKind::Pig;
+            const bool ok = mobs_.spawn(kind, {player_.position.x + look.x * 2.0F, player_.position.y + 0.1F, player_.position.z + look.z * 2.0F});
+            chat_add(ok ? "Summoned " + command.target : "Too many mobs");
+            break;
+        }
+    }
+}
+
+void Game::draw_chat() {
+    const bool open = screen_ == Screen::Chat;
+    const double now = glfwGetTime();
+    const float view_height = gui_.height();
+    const float view_width = gui_.width();
+    const std::size_t shown_max = open ? 12 : 8;
+    const float base = view_height - (open ? 24.0F : 50.0F);
+    std::size_t row = 0;
+    for (std::size_t i = chat_log_.size(); i > 0 && row < shown_max; --i) {
+        const ChatLine& line = chat_log_[i - 1];
+        const double age = now - line.time;
+        if (!open && age > 8.0) break;
+        const float fade = open || age < 6.0 ? 1.0F : static_cast<float>((8.0 - age) / 2.0);
+        const float y = base - 9.0F * static_cast<float>(row + 1);
+        gui_.rect(2.0F, y - 1.0F, std::min(view_width - 4.0F, 4.0F * static_cast<float>(line.text.size()) + 6.0F), 9.0F, 0.0F, 0.0F, 0.0F, 0.4F * fade);
+        gui_.text(4.0F, y, line.text, fade, fade, fade);
+        ++row;
+    }
+    if (!open) return;
+    gui_.rect(2.0F, view_height - 13.0F, view_width - 4.0F, 11.0F, 0.0F, 0.0F, 0.0F, 0.6F);
+    const bool caret = static_cast<long>(now * 2.0) % 2 == 0;
+    gui_.text(4.0F, view_height - 11.0F, "> " + chat_input_ + (caret ? "_" : ""), 1.0F, 1.0F, 1.0F);
+}
+
 void Game::update(float delta_time) {
     const bool escape = key_pressed_once(GLFW_KEY_ESCAPE);
     const bool open_inventory = key_pressed_once(GLFW_KEY_E);
     const bool drop_item = key_pressed_once(GLFW_KEY_Q);
-    handle_hotkeys();
+    if (screen_ != Screen::Chat) handle_hotkeys();   // V, [, ], -, = must not fire while typing
     handle_gameplay_keys(escape, open_inventory, drop_item);
     update_cursor();
 
@@ -1446,6 +1621,7 @@ void Game::update(float delta_time) {
         return;
     }
     if (screen_ == Screen::Inventory) update_inventory_screen();
+    if (screen_ == Screen::Chat) update_chat();
 
     update_player(delta_time, screen_ == Screen::None);
     update_vitals(delta_time);
@@ -2113,6 +2289,7 @@ void Game::render() {
         draw_hud();
         if (show_debug_) draw_debug_text();
     }
+    if (!hud_hidden_ || screen_ == Screen::Chat) draw_chat();
     if (screen_ == Screen::Pause) draw_pause_menu();
     else if (screen_ == Screen::Controls) draw_controls();
     else if (screen_ == Screen::Inventory) draw_inventory();
