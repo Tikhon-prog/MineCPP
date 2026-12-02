@@ -35,6 +35,12 @@ struct LaunchOptions {
     bool is_64bit = true;
 };
 
+// A natives jar of an older version: unpacked into the natives folder before start.
+struct NativeArchive {
+    std::filesystem::path jar;
+    std::vector<std::string> exclude;    // entry-name prefixes to skip, e.g. "META-INF/"
+};
+
 struct LaunchPlan {
     std::filesystem::path java;
     std::vector<std::string> args;       // everything after the java executable
@@ -43,6 +49,7 @@ struct LaunchPlan {
     std::string main_class;
     std::string java_component;          // e.g. "java-runtime-delta", may be empty
     int java_major = 0;                  // required Java version, 0 = unknown
+    std::vector<NativeArchive> native_archives;
     std::vector<std::filesystem::path> missing_files;  // libraries or jar not on disk
     std::vector<std::string> unsupported;               // reasons this cannot be launched
 };

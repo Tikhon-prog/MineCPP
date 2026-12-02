@@ -2,9 +2,11 @@
 
 #include "jar_locator.hpp"
 #include "md5.hpp"
+#include "zip_extract.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -341,8 +343,22 @@ LaunchPlan plan_launch(const Json& profile, const LaunchOptions& options) {
         const std::string name = lib["name"].as_string();
         if (name.empty()) continue;
         if (lib["natives"].is_object()) {
-            plan.unsupported.push_back("Library " + name + " needs separately extracted natives (versions before 1.19)");
-            continue;
+            // Older versions ship natives as a separate classifier jar that is unpacked before start.
+            std::string classifier = lib["natives"][ctx.os_name].as_string();
+            const std::size_t arch = classifier.find("${arch}");
+            if (arch != std::string::npos) classifier.replace(arch, 7, ctx.is_64bit ? "64" : "32");
+            if (!classifier.empty()) {
+                std::string native_path = lib["downloads"]["classifiers"][classifier]["path"].as_string();
+                if (native_path.empty()) native_path = library_relative_path(name + ":" + classifier);
+                if (!native_path.empty()) {
+                    NativeArchive archive;
+                    archive.jar = libraries_dir / fs::path(native_path);
+                    for (const Json& prefix : lib["extract"]["exclude"].items) archive.exclude.push_back(prefix.as_string());
+                    std::error_code native_error;
+                    if (!fs::is_regular_file(archive.jar, native_error)) plan.missing_files.push_back(archive.jar);
+                    plan.native_archives.push_back(std::move(archive));
+                }
+            }
         }
         if (!seen_keys.insert(library_key(name)).second) continue;
         std::string relative = lib["downloads"]["artifact"]["path"].as_string();
@@ -465,6 +481,13 @@ int run_plan(const LaunchPlan& plan) {
     std::error_code error;
     fs::create_directories(plan.natives_dir, error);
     fs::create_directories(plan.working_dir, error);
+    for (const NativeArchive& archive : plan.native_archives) {
+        const ZipExtractResult unpacked = extract_zip(archive.jar, plan.natives_dir, archive.exclude);
+        if (!unpacked.error.empty()) {
+            std::fprintf(stderr, "Natives: %s\n", unpacked.error.c_str());
+            return 1;
+        }
+    }
 
     std::vector<std::string> argv_storage;
     argv_storage.push_back(plan.java.string());

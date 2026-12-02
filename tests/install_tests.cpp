@@ -1,5 +1,8 @@
 #include "install.hpp"
 #include "sha1.hpp"
+#include "zip_extract.hpp"
+
+#include <zlib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace minecpp;
 using namespace minecpp::launcher;
@@ -25,6 +29,63 @@ static void write_all(const fs::path& path, const std::string& text) {
     fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
+}
+
+// Builds a small zip in memory: each entry is stored or deflated.
+struct ZipEntrySpec {
+    std::string name;
+    std::string data;
+    bool deflate = false;
+};
+
+static void put16(std::string& s, unsigned v) {
+    s.push_back(static_cast<char>(v & 0xffU));
+    s.push_back(static_cast<char>((v >> 8U) & 0xffU));
+}
+static void put32(std::string& s, unsigned long v) {
+    put16(s, static_cast<unsigned>(v & 0xffffUL));
+    put16(s, static_cast<unsigned>((v >> 16U) & 0xffffUL));
+}
+
+static std::string make_zip(const std::vector<ZipEntrySpec>& entries) {
+    std::string body;
+    std::string central;
+    for (const ZipEntrySpec& e : entries) {
+        std::string packed = e.data;
+        if (e.deflate) {
+            z_stream z{};
+            CHECK(deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+            packed.assign(e.data.size() + 64, '\0');
+            z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(e.data.data()));
+            z.avail_in = static_cast<uInt>(e.data.size());
+            z.next_out = reinterpret_cast<Bytef*>(packed.data());
+            z.avail_out = static_cast<uInt>(packed.size());
+            CHECK(deflate(&z, Z_FINISH) == Z_STREAM_END);
+            packed.resize(z.total_out);
+            deflateEnd(&z);
+        }
+        const unsigned long crc = crc32(0L, reinterpret_cast<const Bytef*>(e.data.data()), static_cast<uInt>(e.data.size()));
+        const unsigned method = e.deflate ? 8U : 0U;
+        const std::size_t local = body.size();
+        put32(body, 0x04034b50UL); put16(body, 20); put16(body, 0); put16(body, method);
+        put16(body, 0); put16(body, 0); put32(body, crc);
+        put32(body, packed.size()); put32(body, e.data.size());
+        put16(body, static_cast<unsigned>(e.name.size())); put16(body, 0);
+        body += e.name; body += packed;
+        put32(central, 0x02014b50UL); put16(central, 20); put16(central, 20); put16(central, 0); put16(central, method);
+        put16(central, 0); put16(central, 0); put32(central, crc);
+        put32(central, packed.size()); put32(central, e.data.size());
+        put16(central, static_cast<unsigned>(e.name.size())); put16(central, 0); put16(central, 0);
+        put16(central, 0); put16(central, 0); put32(central, 0); put32(central, local);
+        central += e.name;
+    }
+    std::string out = body;
+    const std::size_t central_offset = out.size();
+    out += central;
+    put32(out, 0x06054b50UL); put16(out, 0); put16(out, 0);
+    put16(out, static_cast<unsigned>(entries.size())); put16(out, static_cast<unsigned>(entries.size()));
+    put32(out, central.size()); put32(out, central_offset); put16(out, 0);
+    return out;
 }
 
 int main() {
@@ -292,6 +353,37 @@ int main() {
         result = install_version(fake, "9.9", options);
         CHECK(result.ok && result.notes.size() == 1 && !fs::exists(root / "runtime"));
         options.os_name = "linux";
+    }
+
+    // Zip extraction: stored + deflated entries, excludes, directories, unsafe names.
+    {
+        const fs::path zroot = fs::temp_directory_path() / "minecpp_zip_test";
+        fs::remove_all(zroot);
+        const std::string big(5000, 'x');
+        write_all(zroot / "a.zip", make_zip({
+            {"liblwjgl.so", "binary-bytes", false},
+            {"sub/dir/big.txt", big, true},
+            {"META-INF/MANIFEST.MF", "skip me", false},
+            {"../evil.txt", "bad", false},
+            {"empty.dat", "", false},
+        }));
+        const ZipExtractResult done = extract_zip(zroot / "a.zip", zroot / "out", {"META-INF/"});
+        CHECK(done.error.empty());
+        CHECK(done.extracted == 3 && done.skipped == 2);
+        CHECK(read_all(zroot / "out" / "liblwjgl.so") == "binary-bytes");
+        CHECK(read_all(zroot / "out" / "sub" / "dir" / "big.txt") == big);
+        CHECK(fs::exists(zroot / "out" / "empty.dat") && fs::file_size(zroot / "out" / "empty.dat") == 0);
+        CHECK(!fs::exists(zroot / "out" / "META-INF"));
+        CHECK(!fs::exists(zroot / "evil.txt"));
+
+        CHECK(safe_zip_entry_name("a/b.so"));
+        CHECK(!safe_zip_entry_name("../x") && !safe_zip_entry_name("a/../x") && !safe_zip_entry_name("/abs"));
+        CHECK(!safe_zip_entry_name("a\\b") && !safe_zip_entry_name("C:/x") && !safe_zip_entry_name(""));
+
+        write_all(zroot / "bad.zip", "this is not a zip file at all, really");
+        CHECK(!extract_zip(zroot / "bad.zip", zroot / "out2").error.empty());
+        CHECK(!extract_zip(zroot / "missing.zip", zroot / "out3").error.empty());
+        fs::remove_all(zroot);
     }
 
     // The real fetcher refuses hosts off the list before starting anything.

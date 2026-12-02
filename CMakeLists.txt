@@ -40,9 +40,10 @@ add_library(minecpp_launch STATIC
     src/json.cpp
     src/launch.cpp
     src/install.cpp
+    src/zip_extract.cpp
 )
 target_include_directories(minecpp_launch PUBLIC src)
-target_link_libraries(minecpp_launch PUBLIC Threads::Threads)
+target_link_libraries(minecpp_launch PUBLIC Threads::Threads ZLIB::ZLIB)
 
 add_executable(minecpp-launcher
     src/launcher_main.cpp

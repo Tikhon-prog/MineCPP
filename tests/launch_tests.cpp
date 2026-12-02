@@ -254,14 +254,27 @@ int main() {
         CHECK(after(plan.args, "--width") == "800");
     }
 
-    // Libraries that need extracted natives are refused up front.
+    // Old-style natives: the classifier jar is queued for unpacking, with its exclude list.
     {
         const Json old_natives = parse_json(R"({"id":"1.16.5","mainClass":"x","libraries":[
-            {"name":"org.lwjgl:lwjgl:3.2.2","natives":{"linux":"natives-linux"}}],"arguments":{"jvm":[],"game":[]}})");
+            {"name":"org.lwjgl:lwjgl:3.2.2","natives":{"linux":"natives-linux","windows":"natives-windows-${arch}"},
+             "extract":{"exclude":["META-INF/"]},
+             "downloads":{"classifiers":{"natives-linux":{"path":"org/lwjgl/lwjgl/3.2.2/lwjgl-3.2.2-natives-linux.jar"}}}}],
+            "arguments":{"jvm":[],"game":[]}})");
         LaunchOptions o = options;
         o.version_id = "1.16.5";
         const LaunchPlan plan = plan_launch(old_natives, o);
-        CHECK(!plan.unsupported.empty());
+        CHECK(plan.unsupported.empty());
+        CHECK(plan.native_archives.size() == 1);
+        CHECK(plan.native_archives[0].jar.filename() == "lwjgl-3.2.2-natives-linux.jar");
+        CHECK(plan.native_archives[0].exclude.size() == 1 && plan.native_archives[0].exclude[0] == "META-INF/");
+        CHECK(!plan.missing_files.empty());
+
+        // ${arch} is replaced and the path is derived from the name when downloads omit it.
+        o.os_name = "windows";
+        const LaunchPlan win = plan_launch(old_natives, o);
+        CHECK(win.native_archives.size() == 1);
+        CHECK(win.native_archives[0].jar.filename() == "lwjgl-3.2.2-natives-windows-64.jar");
     }
 
     // Duplicate libraries (same group:artifact) keep the first definition.
