@@ -55,7 +55,7 @@ Not implemented: crafting table, most recipes, more mobs, ranged combat, enchant
 ./build/minecpp-launcher launch 1.21.4 --dry-run   # print the command only
 ```
 
-`./build/minecpp-launcher install 1.21.4` (or `latest`) downloads a version from Mojang into `~/.minecraft` (or `--minecraft-dir`); it needs `curl` (it also downloads the matching Java runtime), checks every file against Mojang's SHA-1 and continues where it stopped when run again. The launcher can also use a version the official launcher installed. It cannot sign in: offline mode, so singleplayer and offline servers. Older versions with separate natives jars are unpacked into `minecpp-natives/<version>` before start. Settings are saved in `minecpp-launcher.cfg`.
+`./build/minecpp-launcher install 1.21.4` (or `latest`) downloads a version from Mojang into `~/.minecraft` (or `--minecraft-dir`); it needs `curl` (it also downloads the matching Java runtime), checks every file against Mojang's SHA-1 and continues where it stopped when run again. `launch` fetches anything missing by itself; it can also use a version the official launcher installed. It cannot sign in: offline mode, so singleplayer and offline servers. Older versions with separate natives jars are unpacked into `minecpp-natives/<version>` before start. Settings are saved in `minecpp-launcher.cfg`.
 
 ## Textures and settings (0.3.0)
 

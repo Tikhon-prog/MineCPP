@@ -185,20 +185,34 @@ std::string or_auto(const std::string& value) {
     return value.empty() ? std::string("(auto)") : value;
 }
 
+int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify, bool with_java);
+
 int launch_version(const minecpp::LauncherSettings& settings, std::string version, bool dry_run,
                    const std::vector<std::string>& extra_jvm, const std::vector<std::string>& extra_game) {
     namespace launcher = minecpp::launcher;
     const fs::path minecraft_dir = resolve_minecraft_dir(settings);
     std::error_code error;
-    if (minecraft_dir.empty() || !fs::is_directory(minecraft_dir, error)) {
-        throw std::runtime_error("Minecraft folder not found: '" + minecraft_dir.string() +
-                                 "'. Run `minecpp-launcher install` to download a version, or set --minecraft-dir.");
+    if (minecraft_dir.empty()) {
+        throw std::runtime_error("No Minecraft folder known. Pass --minecraft-dir PATH.");
+    }
+    if (!dry_run) {
+        // Nothing installed yet, or the wanted version is not there: download it.
+        const bool latest = version.empty() || version == "latest";
+        const bool have_dir = fs::is_directory(minecraft_dir, error);
+        const bool have_any = have_dir && !launcher::installed_versions(minecraft_dir).empty();
+        const bool have_wanted = !latest && fs::is_regular_file(minecraft_dir / "versions" / version / (version + ".json"), error);
+        if ((latest && !have_any) || (!latest && !have_wanted)) {
+            std::cout << "Version " << (latest ? std::string("latest") : version) << " is not installed, downloading it.\n";
+            if (install_into(minecraft_dir, latest ? std::string("latest") : version, 8, false, true) != 0) return 4;
+        }
+    }
+    if (!fs::is_directory(minecraft_dir, error)) {
+        throw std::runtime_error("Minecraft folder not found: '" + minecraft_dir.string() + "'.");
     }
     if (version.empty() || version == "latest") {
         const std::vector<std::string> versions = launcher::installed_versions(minecraft_dir);
         if (versions.empty()) {
-            throw std::runtime_error("No installed versions in " + (minecraft_dir / "versions").string() +
-                                     ". Run `minecpp-launcher install latest` to download one.");
+            throw std::runtime_error("No installed versions in " + (minecraft_dir / "versions").string() + ".");
         }
         version = versions.front();
     }
@@ -217,7 +231,7 @@ int launch_version(const minecpp::LauncherSettings& settings, std::string versio
     options.extra_jvm_args.insert(options.extra_jvm_args.end(), extra_jvm.begin(), extra_jvm.end());
     options.extra_game_args = minecpp::split_arguments(settings.game_args);
     options.extra_game_args.insert(options.extra_game_args.end(), extra_game.begin(), extra_game.end());
-    const launcher::LaunchPlan plan = launcher::plan_launch(profile, options);
+    launcher::LaunchPlan plan = launcher::plan_launch(profile, options);
 
     std::cout << "Version:  " << version << "\n"
               << "Player:   " << settings.player_name << " (offline)\n"
@@ -231,14 +245,25 @@ int launch_version(const minecpp::LauncherSettings& settings, std::string versio
         std::cerr << "Pick a newer version, or start it from the official launcher.\n";
         return 3;
     }
-    if (!plan.missing_files.empty()) {
-        std::cerr << plan.missing_files.size() << " required file(s) are missing, for example:\n";
+    if (!plan.missing_files.empty() && !dry_run) {
+        std::cout << plan.missing_files.size() << " game file(s) are missing, downloading them first.\n";
+        if (install_into(minecraft_dir, version, 8, false, plan.java_major > 0 && !fs::exists(plan.java)) != 0) {
+            std::cerr << "Download failed, so " << version << " cannot start. Check the connection and that curl is installed.\n";
+            return 4;
+        }
+        plan = launcher::plan_launch(minecpp::launcher::load_version_profile(minecraft_dir, version), options);
+        if (!plan.missing_files.empty()) {
+            std::cerr << plan.missing_files.size() << " required file(s) are still missing, for example:\n";
+            for (std::size_t i = 0; i < plan.missing_files.size() && i < 8; ++i) {
+                std::cerr << "  - " << plan.missing_files[i].string() << '\n';
+            }
+            return 4;
+        }
+    } else if (!plan.missing_files.empty()) {
+        std::cerr << plan.missing_files.size() << " required file(s) are missing (dry run), for example:\n";
         for (std::size_t i = 0; i < plan.missing_files.size() && i < 8; ++i) {
             std::cerr << "  - " << plan.missing_files[i].string() << '\n';
         }
-        std::cerr << "MineCPP does not download game files. Start this version once in the official\n"
-                     "Minecraft launcher so it installs them, then try again.\n";
-        if (!dry_run) return 4;
     }
     if (dry_run) {
         std::cout << minecpp::launcher::describe_plan(plan) << "\n";
@@ -278,7 +303,7 @@ int command_versions(int argc, char** argv) {
 }
 
 // Downloads a version with curl and prints progress. Returns the exit code.
-int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify, bool with_java = true) {
+int install_into(const fs::path& dir, const std::string& wanted, int threads, bool verify, bool with_java) {
     namespace launcher = minecpp::launcher;
     launcher::InstallOptions options;
     options.minecraft_dir = dir;
@@ -490,7 +515,7 @@ int interactive_menu(const fs::path& config) {
                 }
             } else if (choice == "5") {
                 const std::string wanted = read_line("Version to install (latest, snapshot, or an id like 1.21.4; Enter = latest): ");
-                install_into(dir, wanted.empty() ? "latest" : wanted, 8, false);
+                install_into(dir, wanted.empty() ? "latest" : wanted, 8, false, true);
             } else if (choice == "3") {
                 settings_menu(settings, config);
             } else {
