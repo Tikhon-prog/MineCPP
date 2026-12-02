@@ -157,12 +157,12 @@ inline constexpr std::array<ControlHelp, 28> kControlHelp{{
     {"V", "VSync"},
     {"[ and ]", "FOV"},
     {"- and =", "Mouse sensitivity"},
-    {"Survival", "Health, fall and drowning damage"},
+    {"T or /", "Chat and commands (/help)"},
+    {"Right click", "Use item, eat, open table or furnace"},
+    {"Survival", "Health, hunger, fall damage, mobs"},
     {"Creative", "Fly, instant break, free blocks"},
     {"Adventure", "No breaking or placing"},
     {"Spectator", "Fly through blocks"},
-    {"Water", "Swim with Space"},
-    {"Not here yet", "Chat, crafting, mobs, items"},
 }};
 
 }  // namespace minecpp
